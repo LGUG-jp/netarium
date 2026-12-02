@@ -397,7 +397,7 @@ for (const [label, block] of [
     });
 }
 
-test('登録後のCanvas編集はmodal stackを空にし、pointer確定を自動保存してEsc後も保持する', async () => {
+test('図面ヘルプを先に Esc で閉じ、調整終了後も確定済みの図面を保持する', async () => {
     await registerPlan(); await edit();
     assert.equal(getTopModalContainer(), null);
     assert.equal(dom.get('view-manager-overlay').hidden, true);
@@ -412,12 +412,29 @@ test('登録後のCanvas編集はmodal stackを空にし、pointer確定を自�
     await flush();
     assert.equal(target.hasPointerCapture(7), false);
     assert.deepEqual([server.floor_plans[0].x, server.floor_plans[0].y], [120, 80]);
+    const opener = dom.get('floor-plan-help-btn');
+    const help = dom.get('floor-plan-help-popover');
+    const savedRequests = requests.length;
+    await opener.click();
+    assert.equal(help.hidden, false);
+    await escape();
+    assert.equal(help.hidden, true);
+    assert.equal(appState.floorPlanAdjustMode, true);
+    assert.equal(document.activeElement, opener);
+    assert.equal(requests.length, savedRequests);
     await escape();
     assert.equal(appState.floorPlanAdjustMode, false);
     assert.equal(getTopModalContainer(), null);
     assert.equal(document.activeElement, palette);
     floor.openFloorPlanManager(); floor.closeFloorPlanManager();
     assert.deepEqual(coords(), [120, 80, 1]);
+    floor.openFloorPlanManager();
+    await edit();
+    await opener.click();
+    await dom.get('floor-plan-finish-btn').click();
+    assert.equal(help.hidden, true);
+    assert.equal(opener.getAttribute('aria-expanded'), 'false');
+    assert.equal(requests.length, savedRequests);
     assert.equal(getTopModalContainer(), null);
 });
 

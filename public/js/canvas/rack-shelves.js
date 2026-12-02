@@ -10,10 +10,10 @@ import { registerModalOpen, registerModalClose } from '../core/modal-focus.js';
 import { createDeviceTypePicker, closeDeviceTypePicker } from '../ui/device-type-picker.js';
 import { eventBus } from '../core/event-bus.js';
 import { createRackTransferConfirmation } from '../ui/rack-transfer-confirmation.js';
-import { validateDeviceValues } from '../core/device-validation.js';
 import { switchView } from '../modals/view-manager-modal.js';
 import { createRackDeviceInput } from '../ui/rack-device-input.js';
 import { mappedResourceId } from '../core/resource-save.js';
+import { closeHelpPopover } from '../ui/help-popover.js';
 
 let adding = false, selectedShelfId = null, dialog = null, dialogViewId = null, deviceDialog = null, deviceDialogViewId = null, activeShelfDialog = null;
 const eq = (a, b) => Number(a) === Number(b);
@@ -92,8 +92,10 @@ export function deleteShelf(id) {
 }
 export function isShelfAdding() { return adding; }
 export function setShelfAdding(active) {
+    const wasAdding = adding;
     if (active) closeShelfDialog();
     adding = Boolean(active) && getCurrentView()?.view_type === 'rack' && shelfEditable();
+    if (wasAdding && !adding) closeHelpPopover({ triggerId: 'rack-help-btn' });
     const control = document.getElementById('palette-shelf-btn');
     control?.classList.toggle('active', adding); control?.setAttribute('aria-pressed', String(adding));
     const select = document.getElementById('palette-view-btn');
@@ -176,6 +178,7 @@ export function openShelfDialog({ viewId, face = 'front', startU = 1, heightU = 
         locationText: device => deviceRackLocation(device.id),
         canChange: () => canOperateDeviceInput(),
         onChange: () => {
+            deviceInput.validateNewDevice();
             deviceError.textContent = '';
             pendingDeviceTransfer = null;
             deviceConfirmation.hide();
@@ -265,7 +268,6 @@ export function openShelfDialog({ viewId, face = 'front', startU = 1, heightU = 
 
     const nameField = field('name', '棚板名', 'input', previous?.name || '棚板');
     nameField.input.required = true;
-    nameField.input.maxLength = 100;
 
     let rackField = null;
     let rackContainer = null;
@@ -300,6 +302,7 @@ export function openShelfDialog({ viewId, face = 'front', startU = 1, heightU = 
     const shelfError = el('p', 'form-error');
     shelfError.setAttribute('role', 'alert');
     shelfError.id = 'rack-shelf-error';
+    nameField.input.setAttribute('aria-describedby', shelfError.id);
 
     const shelfConfirmation = createRackTransferConfirmation();
     const shelfActions = el('div', 'rack-shelf-save-actions');
@@ -481,12 +484,8 @@ export function openShelfDialog({ viewId, face = 'front', startU = 1, heightU = 
             shelfSnapshot() === initialSnapshot;
 
         if (deviceInput.mode === 'new') {
+            if (!deviceInput.validateNewDevice({ focusInvalid: true })) return;
             const values = deviceInput.values;
-            const validation = validateDeviceValues({ ...values, name: values.name || '新しい機器' });
-            if (Object.keys(validation.errors).length) {
-                deviceError.textContent = Object.values(validation.errors).join('\n');
-                return;
-            }
             isAddingDevice = true;
             addDeviceBtn.disabled = true;
             try {

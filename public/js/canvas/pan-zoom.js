@@ -118,6 +118,8 @@ export function setScaleAtClientPoint(
 
 
 export function onCanvasWheel(event) {
+    if (event.target?.closest?.('.help-popover')) return;
+
     event.preventDefault();
 
     const factor =

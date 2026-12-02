@@ -75,7 +75,9 @@ final class FloorPlanImageConverter
         }
         // Reserve the worst-case encoded working file, not the compressed source size.
         CapacityService::requireFreeSpace($directory, $outputWidth * $outputHeight * 5 + 1024 * 1024, '図面変換先');
-        $storedName = bin2hex(random_bytes(16)) . ($mime === 'image/png' ? '.png' : '.jpg');
+        $ext = $mime === 'image/png' ? '.png' : '.jpg';
+        $storedName = bin2hex(random_bytes(16)) . $ext;
+        $tmpPath = $directory . DIRECTORY_SEPARATOR . '.tmp-' . bin2hex(random_bytes(16)) . $ext;
         $path = $directory . DIRECTORY_SEPARATOR . $storedName;
         $image = null;
         $output = null;
@@ -115,25 +117,29 @@ final class FloorPlanImageConverter
                 $output = $image;
             }
             imagesavealpha($output, true);
-            $written = $mime === 'image/png' ? @imagepng($output, $path, 8) : @imagejpeg($output, $path, 95);
+            $written = $mime === 'image/png' ? @imagepng($output, $tmpPath, 8) : @imagejpeg($output, $tmpPath, 95);
             if (!$written) {
                 throw new ApiException('変換した図面ファイルを保存できませんでした', 500);
             }
-            clearstatcache(true, $path);
-            $size = @filesize($path);
+            clearstatcache(true, $tmpPath);
+            $size = @filesize($tmpPath);
             CapacityService::assertImageEntrySize($size === false ? 0 : $size, $config, '変換後の図面');
-            $savedInfo = @getimagesize($path);
+            $savedInfo = @getimagesize($tmpPath);
             if (!is_array($savedInfo) || $savedInfo[0] !== $outputWidth || $savedInfo[1] !== $outputHeight
-                || ($savedInfo['mime'] ?? '') !== $mime || (new finfo(FILEINFO_MIME_TYPE))->file($path) !== $mime) {
+                || ($savedInfo['mime'] ?? '') !== $mime || (new finfo(FILEINFO_MIME_TYPE))->file($tmpPath) !== $mime) {
                 throw new ApiException('変換後の図面ファイルを確認できません', 500);
             }
-            $sha = hash_file('sha256', $path);
+            $sha = hash_file('sha256', $tmpPath);
             if ($sha === false) {
                 throw new ApiException('図面のSHA-256を計算できません', 500);
+            }
+            if (!@rename($tmpPath, $path)) {
+                throw new ApiException('変換した図面ファイルを配置できませんでした', 500);
             }
             return ['stored_name' => $storedName, 'mime_type' => $mime, 'file_size' => $size,
                 'image_width' => $outputWidth, 'image_height' => $outputHeight, 'sha256' => $sha];
         } catch (Throwable $e) {
+            @unlink($tmpPath);
             @unlink($path);
             throw $e;
         } finally {

@@ -27,7 +27,7 @@ final class IpManagementAction implements ActionInterface
             return;
         }
         Request::requireMethod('POST');
-        $result = $service->mutate($action, Request::readJsonBody());
+        $result = $service->mutate($action, Request::readJsonBody(), $config);
         $success = AuditLog::finish('success', ['target_type' => 'ip_management', 'target_count' => 1], 200);
         if (AuditLog::id() !== null) { $result['request_id'] = AuditLog::id(); }
         if (!$success) { $result['audit_warning'] = true; }

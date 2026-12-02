@@ -17,6 +17,7 @@ import {
 import {
     showToast
 } from '../ui/toast.js';
+import { closeHelpPopover } from '../ui/help-popover.js';
 import {
     registerModalClose,
     registerModalOpen
@@ -178,7 +179,7 @@ export function buildManagementUrl(
     const normalizedIp =
         normalizeText(ip).trim();
 
-    if (!normalizedIp) {
+    if (!normalizedIp || !isValidIpv4(normalizedIp)) {
         return null;
     }
 
@@ -205,11 +206,31 @@ export function buildManagementUrl(
 }
 
 
+function isSafeManagementUrl(scheme, url) {
+    if (!isSupportedManagementScheme(scheme) || typeof url !== 'string') {
+        return false;
+    }
+
+    const pattern = scheme === 'ssh'
+        ? /^ssh:\/\/([0-9.]+)(?::([1-9][0-9]{0,4}))?$/
+        : new RegExp(`^${scheme}://([0-9.]+)(?::([1-9][0-9]{0,4}))?/?$`);
+    const match = url.match(pattern);
+    if (!match || !isValidIpv4(match[1])) {
+        return false;
+    }
+
+    if (match[2] !== undefined) {
+        const port = Number(match[2]);
+        if (!Number.isSafeInteger(port) || port < 1 || port > 65535) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
 export function openManagementUrl(scheme, url) {
-    if (
-        !isSupportedManagementScheme(scheme) ||
-        !url
-    ) {
+    if (!isSafeManagementUrl(scheme, url)) {
         showToast(
             '接続先URLを生成できませんでした',
             'error'
@@ -271,20 +292,6 @@ export function getManagementConnectionDialog() {
 export function getManagementConnectionPortInput() {
     return document.getElementById(
         'management-connection-port'
-    );
-}
-
-
-export function getManagementSshHelpOverlay() {
-    return document.getElementById(
-        'management-ssh-help-overlay'
-    );
-}
-
-
-export function getManagementSshHelpDialog() {
-    return document.getElementById(
-        'management-ssh-help-dialog'
     );
 }
 
@@ -422,6 +429,7 @@ export function updateManagementConnectionPreview() {
     if (sshHelpButton) {
         sshHelpButton.hidden =
             selectedScheme !== 'ssh';
+        if (sshHelpButton.hidden) closeHelpPopover({ triggerId: sshHelpButton.id });
     }
 
     if (!selectedScheme) {
@@ -601,18 +609,7 @@ export function openManagementConnectionDialog(target) {
 export function closeManagementConnectionDialog(
     restoreFocus = true
 ) {
-    const helpOverlay =
-        getManagementSshHelpOverlay();
-
-    if (
-        helpOverlay &&
-        !helpOverlay.hidden
-    ) {
-        helpOverlay.hidden = true;
-        registerModalClose(
-            'management_ssh_help'
-        );
-    }
+    closeHelpPopover({ triggerId: 'management-connection-ssh-help-btn' });
 
     const overlay =
         getManagementConnectionOverlay();
@@ -642,49 +639,6 @@ export function closeManagementConnectionDialog(
             }
         );
     }
-}
-
-
-export function openManagementSshHelpDialog() {
-    const overlay =
-        getManagementSshHelpOverlay();
-
-    if (!overlay) {
-        return;
-    }
-
-    overlay.hidden = false;
-
-    const closeBtn =
-        document.getElementById(
-            'management-ssh-help-close-btn'
-        );
-
-    registerModalOpen(
-        'management_ssh_help',
-        overlay,
-        closeBtn,
-        { onClose: closeManagementSshHelpDialog }
-    );
-}
-
-
-export function closeManagementSshHelpDialog() {
-    const overlay =
-        getManagementSshHelpOverlay();
-
-    if (
-        !overlay ||
-        overlay.hidden
-    ) {
-        return;
-    }
-
-    overlay.hidden = true;
-
-    registerModalClose(
-        'management_ssh_help'
-    );
 }
 
 
@@ -789,39 +743,6 @@ export function confirmManagementConnection() {
 export function handleManagementConnectionDialogKeydown(
     event
 ) {
-    const helpOverlay =
-        getManagementSshHelpOverlay();
-
-    if (
-        helpOverlay &&
-        !helpOverlay.hidden
-    ) {
-
-        if (
-            event.key === 'Enter' &&
-            !event.isComposing
-        ) {
-            const target =
-                event.target;
-
-            if (
-                target instanceof HTMLButtonElement &&
-                target.id === 'management-ssh-help-close-btn'
-            ) {
-                return false;
-            }
-
-            event.preventDefault();
-            event.stopImmediatePropagation();
-
-            closeManagementSshHelpDialog();
-
-            return true;
-        }
-
-        return false;
-    }
-
     const overlay =
         getManagementConnectionOverlay();
 
@@ -839,6 +760,7 @@ export function handleManagementConnectionDialogKeydown(
     ) {
         const target =
             event.target;
+        if (target?.closest?.('.help-popover')) return false;
 
         if (
             target instanceof HTMLInputElement &&

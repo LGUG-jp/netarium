@@ -6,8 +6,10 @@ namespace Netarium\Services\DeviceImage;
 use finfo;
 use GdImage;
 use PDO;
+use PDOException;
 use Throwable;
 use Netarium\Core\ApiException;
+use Netarium\Core\Database;
 use Netarium\Core\Request;
 use Netarium\Repositories\AppMetaRepository;
 use Netarium\Repositories\DeviceImageRepository;
@@ -141,7 +143,32 @@ class DeviceImageService
         }
 
         // GDでデコードと方向補正
-        $gdImage = $this->decodeAndOrientImage($temporaryPath, $mimeType);
+        $orientation = 1;
+        if ($mimeType === 'image/jpeg') {
+            $exif = @exif_read_data($temporaryPath);
+            $orientation = (int)($exif['Orientation'] ?? 1);
+        }
+        $swapsAxes = in_array($orientation, [5, 6, 7, 8], true);
+        $orientedWidth = $swapsAxes ? $rawHeight : $rawWidth;
+        $orientedHeight = $swapsAxes ? $rawWidth : $rawHeight;
+        $maxDimension = max(1, (int)($config['device_image_max_dimension'] ?? 2048));
+        $longEdge = max($orientedWidth, $orientedHeight);
+        $ratio = $longEdge > $maxDimension ? ($maxDimension / $longEdge) : 1.0;
+        $outputWidth = max(1, (int)round($orientedWidth * $ratio));
+        $outputHeight = max(1, (int)round($orientedHeight * $ratio));
+        $rotates = in_array($orientation, [3, 5, 6, 7, 8], true);
+        self::assertGdMemoryBudget(
+            $rawWidth,
+            $rawHeight,
+            $rawFileSize,
+            $outputWidth,
+            $outputHeight,
+            $rotates,
+            '画像処理に必要なメモリが不足しています。画像を縮小してから選択してください',
+            400
+        );
+
+        $gdImage = $this->decodeAndOrientImage($temporaryPath, $mimeType, $rawWidth, $rawHeight, $orientation);
         if (!$gdImage instanceof GdImage) {
             throw new ApiException('画像ファイルをデコードできません', 400);
         }
@@ -266,11 +293,46 @@ class DeviceImageService
                 $this->appMetaRepo->requireMatchingResourceRevision('devices', $deviceId, $expectedDeviceRevision);
             }
 
+            $currentImages = $this->deviceImageRepo->getByDeviceId($deviceId);
+            $currentReplaceImage = null;
+            if ($replaceImageId !== null && $replaceImageId > 0) {
+                foreach ($currentImages as $img) {
+                    if ((int)$img['id'] === $replaceImageId) {
+                        $currentReplaceImage = $img;
+                        break;
+                    }
+                }
+                if ($currentReplaceImage === null) {
+                    throw new ApiException('差替え対象の画像が見つかりません', 404);
+                }
+            } else {
+                $maxPerDevice = (int)($config['max_device_images_per_device'] ?? 3);
+                if (count($currentImages) >= $maxPerDevice) {
+                    throw new ApiException("1機器に登録できる画像は最大{$maxPerDevice}枚です", 400);
+                }
+            }
+
+            $txFloorPlans = $this->floorPlanRepo->getAll();
+            $txFloorPlanBytes = 0;
+            foreach ($txFloorPlans as $fp) {
+                $txFloorPlanBytes += max(0, (int)($fp['file_size'] ?? 0));
+            }
+            $txImageUsage = $this->deviceImageRepo->getTotalUsage();
+            $txOldBytes = $currentReplaceImage !== null ? max(0, (int)$currentReplaceImage['file_size']) : 0;
+            $txFileDelta = $currentReplaceImage !== null ? 0 : 1;
+            CapacityService::assertImageUsage(
+                count($txFloorPlans) + $txImageUsage['count'] + $txFileDelta,
+                $txFloorPlanBytes + max(0, $txImageUsage['bytes'] - $txOldBytes) + $processedSize,
+                $config,
+                '画像'
+            );
+
             $sha = hash_file('sha256', $finalPath);
             if ($sha === false) {
                 throw new ApiException('画像のSHA-256を計算できません', 500);
             }
-            if ($replaceImage !== null) {
+            if ($currentReplaceImage !== null) {
+                $oldStoredName = (string)$currentReplaceImage['stored_name'];
                 // 差替え
                 $this->deviceImageRepo->enqueueGc($oldStoredName, $now);
 
@@ -287,7 +349,7 @@ class DeviceImageService
                     WHERE id = :id
                 ");
                 $updateStmt->execute([
-                    ':id' => $replaceImage['id'],
+                    ':id' => $currentReplaceImage['id'],
                     ':stored_name' => $storedName,
                     ':mime_type' => $mimeType,
                     ':file_size' => $processedSize,
@@ -298,7 +360,7 @@ class DeviceImageService
                 ]);
             } else {
                 // 新規追加: sort_orderは末尾
-                $sortOrder = count($existingImages) + 1;
+                $sortOrder = count($currentImages) + 1;
                 $this->deviceImageRepo->insert(
                     $deviceId,
                     $storedName,
@@ -322,6 +384,9 @@ class DeviceImageService
                 $this->db->rollBack();
             }
             @unlink($finalPath);
+            if ($e instanceof PDOException && Database::isBusy($e)) {
+                throw new ApiException('現在、別の更新処理が実行されています。少し待ってから再度実行してください', 409, ['reason' => 'operation_busy']);
+            }
             throw $e;
         }
 
@@ -398,6 +463,9 @@ class DeviceImageService
         } catch (Throwable $e) {
             if ($this->db->inTransaction()) {
                 $this->db->rollBack();
+            }
+            if ($e instanceof PDOException && Database::isBusy($e)) {
+                throw new ApiException('現在、別の更新処理が実行されています。少し待ってから再度実行してください', 409, ['reason' => 'operation_busy']);
             }
             throw $e;
         }
@@ -483,6 +551,9 @@ class DeviceImageService
             if ($this->db->inTransaction()) {
                 $this->db->rollBack();
             }
+            if ($e instanceof PDOException && Database::isBusy($e)) {
+                throw new ApiException('現在、別の更新処理が実行されています。少し待ってから再度実行してください', 409, ['reason' => 'operation_busy']);
+            }
             throw $e;
         }
 
@@ -550,14 +621,49 @@ class DeviceImageService
         return $success;
     }
 
+    public static function assertGdMemoryBudget(
+        int $width,
+        int $height,
+        int $fileBytes,
+        int $outputWidth,
+        int $outputHeight,
+        bool $rotates,
+        string $errorMessage,
+        int $httpStatus = 400
+    ): void {
+        $requiredMemory = $width * $height * 4 * ($rotates ? 2 : 1)
+            + $outputWidth * $outputHeight * 8 + $fileBytes + 32 * 1024 * 1024;
+        $memoryLimit = trim((string)ini_get('memory_limit'));
+        if ($memoryLimit !== '' && $memoryLimit !== '-1') {
+            $unit = strtolower(substr($memoryLimit, -1));
+            $multiplier = match ($unit) { 'g' => 1024 ** 3, 'm' => 1024 ** 2, 'k' => 1024, default => 1 };
+            $available = (int)((float)$memoryLimit * $multiplier) - memory_get_usage(true);
+            if ($requiredMemory > $available) {
+                throw new ApiException($errorMessage, $httpStatus);
+            }
+        }
+    }
+
     /**
      * GDによる画像デコードとEXIF向き補正
      */
-    private function decodeAndOrientImage(string $path, string $mimeType): ?GdImage
-    {
+    private function decodeAndOrientImage(
+        string $path,
+        string $mimeType,
+        ?int $expectedWidth = null,
+        ?int $expectedHeight = null,
+        ?int $orientation = null
+    ): ?GdImage {
         if ($mimeType === 'image/png') {
             $im = @imagecreatefrompng($path);
-            return $im === false ? null : $im;
+            if ($im === false) {
+                return null;
+            }
+            if (($expectedWidth !== null && imagesx($im) !== $expectedWidth)
+                || ($expectedHeight !== null && imagesy($im) !== $expectedHeight)) {
+                return null;
+            }
+            return $im;
         }
 
         if ($mimeType !== 'image/jpeg') {
@@ -568,10 +674,16 @@ class DeviceImageService
         if ($im === false) {
             return null;
         }
+        if (($expectedWidth !== null && imagesx($im) !== $expectedWidth)
+            || ($expectedHeight !== null && imagesy($im) !== $expectedHeight)) {
+            return null;
+        }
 
         // EXIF Orientationの取得
-        $exif = @exif_read_data($path);
-        $orientation = (int)($exif['Orientation'] ?? 1);
+        if ($orientation === null) {
+            $exif = @exif_read_data($path);
+            $orientation = (int)($exif['Orientation'] ?? 1);
+        }
 
         switch ($orientation) {
             case 2:

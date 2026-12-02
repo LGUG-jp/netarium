@@ -19,6 +19,7 @@ function Write-NetariumMaintenanceConfiguration {
     $script:maintenanceConfigurationXml = $Configuration.Xml.OuterXml
 }
 function Get-WebApplication { param($Site, $ErrorAction) return @() }
+function Assert-NetariumVerificationConnection { param([string[]]$Urls) }
 function Invoke-NetariumProbe {
     param([string]$Url, [switch]$IncludeBody)
     $script:maintenanceEvents += 'probe'
@@ -28,12 +29,21 @@ function Invoke-NetariumProbe {
 }
 function Invoke-MaintenanceTestCli {
     param([string]$Path, [hashtable]$Arguments)
-    # Omit only dependency loading: tests already load the real common functions, then mock OS boundaries.
+    # Omit the top-level dependency loader: explicit CLI tests already load it before mocking OS boundaries.
     $text = [IO.File]::ReadAllText($Path)
     $tokens = $null; $errors = $null
     $ast = [Management.Automation.Language.Parser]::ParseInput($text, [ref]$tokens, [ref]$errors)
-    $loader = @($ast.FindAll({ param($node) $node -is [Management.Automation.Language.CommandAst] -and $node.InvocationOperator -eq [Management.Automation.Language.TokenKind]::Dot }, $true))
+    $loader = @($ast.EndBlock.Statements | ForEach-Object {
+        if ($_ -is [Management.Automation.Language.PipelineAst]) {
+            $_.PipelineElements | Where-Object {
+                $_ -is [Management.Automation.Language.CommandAst] -and $_.InvocationOperator -eq [Management.Automation.Language.TokenKind]::Dot
+            }
+        }
+    })
     if ($errors.Count -or $loader.Count -ne 1) { throw 'Unexpected production CLI syntax/dependency loader.' }
+    if ($ast.ParamBlock.Parameters.Name.VariablePath.UserPath -contains 'NonInteractive' -and -not $Arguments.ContainsKey('NonInteractive')) {
+        $Arguments['NonInteractive'] = $true
+    }
     $text = $text.Remove($loader[0].Extent.StartOffset, $loader[0].Extent.EndOffset - $loader[0].Extent.StartOffset)
     & ([scriptblock]::Create($text)) @Arguments
 }

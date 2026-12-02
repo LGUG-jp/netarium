@@ -149,7 +149,7 @@
 .device-search-view-list {
     display: grid;
     gap: 8px;
-    max-height: min(520px, calc(100vh - 220px));
+    max-height: 520px;
     overflow-y: auto;
     padding: 16px 20px;
 }

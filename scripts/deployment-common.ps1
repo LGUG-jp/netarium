@@ -29,6 +29,36 @@ $script:NetariumIisDefaults = @{
     SiteName = 'Netarium'
 }
 
+function Write-NetariumParameterSources {
+    param([System.Collections.IDictionary]$Fields, [string[]]$Explicit)
+    $labels = foreach ($name in $Fields.Keys) {
+        $source = if ($name -in $Explicit) { 'explicit' } else { $Fields[$name] }
+        if ($source) { "$name=$source" }
+    }
+    Write-Host "Setting sources: $($labels -join '; ')"
+}
+
+function Write-NetariumOperationTarget {
+    param([string]$Operation, [string]$SiteName, [string]$ApplicationPoolName, [string]$InstallRoot)
+    Write-Host "${Operation} target: site: $SiteName; pool: $ApplicationPoolName; install root: $InstallRoot"
+}
+
+function Write-NetariumIisStopScope {
+    param([string]$SiteState, [string]$PoolState)
+    $toStop = @(
+        if ($SiteState -eq 'Started') { 'site' }
+        if ($PoolState -eq 'Started') { 'application pool' }
+    )
+    if ($toStop.Count) { Write-Host "Will stop IIS: $($toStop -join ', ')." }
+    else { Write-Host 'No running IIS site or application pool will be stopped.' }
+}
+
+function Write-NetariumOperationResult {
+    param([string]$Operation, [string]$Status, [string]$Detail)
+    $suffix = if ($Detail) { " $Detail" } else { '' }
+    Write-Host "Result: $Operation $Status.$suffix"
+}
+
 function Assert-NetariumArgon2Runtime {
     param(
         [Parameter(Mandatory = $true)][string]$PhpPath,
@@ -57,6 +87,13 @@ function Assert-NetariumArgon2Runtime {
     return $result
 }
 
+function Read-NetariumPrompt {
+    param([string]$Prompt)
+    # A complete line is visible even when a caller captures native output by line.
+    Write-Host $Prompt
+    Read-Host
+}
+
 function Read-NetariumDeploymentParameter {
     param(
         [Parameter(Mandatory = $true)][string]$Name,
@@ -76,7 +113,7 @@ function Read-NetariumDeploymentParameter {
     } else {
         "$Description (-$Name)"
     }
-    $answer = Read-Host -Prompt $label
+    $answer = Read-NetariumPrompt $label
     if ([string]::IsNullOrWhiteSpace($answer)) {
         if ($Default) {
             return $Default
@@ -120,6 +157,20 @@ function Test-NetariumPathOverlap {
         $leftPath.StartsWith($rightPath + '\', $comparison) -or
         $rightPath.StartsWith($leftPath + '\', $comparison)
     )
+}
+
+function Get-NetariumIisChildPhysicalPaths {
+    param([string]$SiteName, [object[]]$Applications)
+    foreach ($directory in @(Get-WebVirtualDirectory -Site $SiteName -ErrorAction Stop)) {
+        [string]$directory.PhysicalPath
+    }
+    foreach ($application in $Applications) {
+        if ($application.PSObject.Properties['PhysicalPath']) { [string]$application.PhysicalPath }
+        $name = ([string]$application.Path).TrimStart('/')
+        foreach ($directory in @(Get-WebVirtualDirectory -Site $SiteName -Application $name -ErrorAction Stop)) {
+            [string]$directory.PhysicalPath
+        }
+    }
 }
 
 function Assert-Administrator {
@@ -903,32 +954,42 @@ function Repair-NetariumMaintenance {
     } finally { $lock.Stream.Dispose() }
 }
 
-function Wait-NetariumMaintenanceReady {
-    param($Maintenance, [string[]]$VerificationUrl, [int]$TimeoutSeconds = 30)
-    if ($Maintenance.SiteState -ne 'Started' -or $Maintenance.PoolState -ne 'Started') { return }
+function Assert-NetariumMaintenanceBindingCoverage {
+    param([object[]]$Bindings, [string[]]$VerificationUrl)
     if (-not $VerificationUrl.Count) { throw 'Started site/pool requires -VerificationUrl for every HTTP(S) binding.' }
-    if (@(Get-WebApplication -Site $Maintenance.SiteName -ErrorAction Stop).Count) { throw 'Nested IIS applications require separate maintenance boundaries; refusing site-wide operation.' }
-    $site = Get-Website -Name $Maintenance.SiteName -ErrorAction Stop
-    $bindings = @($site.Bindings.Collection)
     $covered = @{}
     foreach ($url in $VerificationUrl) {
         $uri = $null
         if (-not [Uri]::TryCreate($url, [UriKind]::Absolute, [ref]$uri) -or $uri.Scheme -notin @('http','https') -or
             $uri.UserInfo -or $uri.Query -or $uri.Fragment -or $uri.AbsolutePath -ne '/') { throw 'VerificationUrl must be an absolute HTTP(S) site-root URL without credentials/query/fragment.' }
         $matched = $false
-        for ($i = 0; $i -lt $bindings.Count; $i++) {
-            $binding = $bindings[$i]
+        $hostPart = $uri.DnsSafeHost.Trim('[', ']')
+        $hostIp = $null
+        if ([Net.IPAddress]::TryParse($hostPart, [ref]$hostIp)) { $hostPart = $hostIp.ToString() }
+        for ($i = 0; $i -lt $Bindings.Count; $i++) {
+            $binding = $Bindings[$i]
             if ([string]$binding.bindingInformation -notmatch '^(.*):([0-9]+):(.*)$') { throw 'Unsupported IIS binding.' }
             $address = $Matches[1]; $port = [int]$Matches[2]; $hostName = $Matches[3]
+            $ip = $null
+            $addressText = $address.Trim('[', ']')
+            if ([Net.IPAddress]::TryParse($addressText, [ref]$ip)) { $addressText = $ip.ToString() }
             if ([string]$binding.protocol -eq $uri.Scheme -and $port -eq $uri.Port -and
-                (($hostName -and $hostName -ieq $uri.DnsSafeHost) -or
-                 (-not $hostName -and (($address -in @('*','0.0.0.0','[::]') -and $uri.IsLoopback) -or $address.Trim('[',']') -eq $uri.DnsSafeHost)))) {
+                (($hostName -and $hostName -ieq $hostPart) -or
+                 (-not $hostName -and (($addressText -in @('*','0.0.0.0','::') -and $uri.IsLoopback) -or $addressText -eq $hostPart)))) {
                 $covered[$i] = $true; $matched = $true
             }
         }
         if (-not $matched) { throw "VerificationUrl is not a safely matched site binding: $url" }
     }
-    if ($covered.Count -ne $bindings.Count) { throw 'Supply VerificationUrl for every site binding; unsupported bindings cannot be silently skipped.' }
+    if ($covered.Count -ne $Bindings.Count) { throw 'Supply VerificationUrl for every site binding; unsupported bindings cannot be silently skipped.' }
+}
+
+function Wait-NetariumMaintenanceReady {
+    param($Maintenance, [string[]]$VerificationUrl, [int]$TimeoutSeconds = 30)
+    if ($Maintenance.SiteState -ne 'Started' -or $Maintenance.PoolState -ne 'Started') { return }
+    if (@(Get-WebApplication -Site $Maintenance.SiteName -ErrorAction Stop).Count) { throw 'Nested IIS applications require separate maintenance boundaries; refusing site-wide operation.' }
+    $site = Get-Website -Name $Maintenance.SiteName -ErrorAction Stop
+    Assert-NetariumMaintenanceBindingCoverage -Bindings @($site.Bindings.Collection) -VerificationUrl $VerificationUrl
     $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
     do {
         try {
@@ -1163,6 +1224,38 @@ function Set-NetariumAcl {
     Set-NetariumPasswordBlocklistAcl -StorageDir $data -ApplicationPoolName $ApplicationPoolName
 }
 
+function Assert-NetariumNoReparsePoint {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Path,
+        [switch]$Recurse
+    )
+
+    $full = ConvertTo-NetariumAbsolutePath -Path $Path
+    $current = $full
+    while ($current) {
+        if (Test-Path -LiteralPath $current) {
+            $item = Microsoft.PowerShell.Management\Get-Item -LiteralPath $current -Force -ErrorAction Stop
+            if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+                throw "Reparse point is not allowed: $current"
+            }
+        }
+        $parent = Split-Path -Parent $current
+        if ([string]::IsNullOrEmpty($parent) -or $parent -eq $current) {
+            break
+        }
+        $current = $parent
+    }
+
+    if ($Recurse -and (Test-Path -LiteralPath $full -PathType Container)) {
+        foreach ($entry in @(Get-ChildItem -LiteralPath $full -Recurse -Force -ErrorAction Stop)) {
+            if (($entry.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+                throw "Reparse point is not allowed: $($entry.FullName)"
+            }
+        }
+    }
+}
+
 function Copy-NetariumDirectoryContents {
     param(
         [Parameter(Mandatory = $true)]
@@ -1175,6 +1268,8 @@ function Copy-NetariumDirectoryContents {
         throw "Snapshot source directory does not exist: $Source"
     }
 
+    Assert-NetariumNoReparsePoint -Path $Source -Recurse
+    Assert-NetariumNoReparsePoint -Path $Destination
     New-Item -ItemType Directory -Path $Destination -Force | Out-Null
     $children = @(Get-ChildItem -LiteralPath $Source -Force)
     foreach ($child in $children) {
@@ -1204,6 +1299,15 @@ function New-NetariumSnapshot {
     $rollbackRootPath = ConvertTo-NetariumAbsolutePath -Path $RollbackRoot
     $installRootPath = ConvertTo-NetariumAbsolutePath -Path $InstallRoot
     $storagePath = ConvertTo-NetariumAbsolutePath -Path $StorageDir
+    Assert-NetariumNoReparsePoint -Path $rollbackRootPath
+    Assert-NetariumNoReparsePoint -Path $installRootPath
+    Assert-NetariumNoReparsePoint -Path $storagePath
+    foreach ($relativePath in $script:NetariumReleaseManifest.Directories) {
+        $dirPath = Join-Path $installRootPath $relativePath
+        if (Test-Path -LiteralPath $dirPath) {
+            Assert-NetariumNoReparsePoint -Path $dirPath -Recurse
+        }
+    }
     $installRootExisted = Test-Path -LiteralPath $installRootPath -PathType Container
     $existingInstallDirectories = @(
         $script:NetariumManagedInstallDirectories | Where-Object {
@@ -1703,6 +1807,7 @@ function Restore-NetariumSnapshot {
     )
 
     $snapshot = ConvertTo-NetariumAbsolutePath -Path $SnapshotPath
+    Assert-NetariumNoReparsePoint -Path $snapshot -Recurse
     Set-NetariumPrivateAcl -Path $snapshot
     $manifestPath = Join-Path $snapshot 'manifest.json'
     if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
@@ -1735,20 +1840,41 @@ function Restore-NetariumSnapshot {
     }
     $targetLogs = Join-Path $storage 'logs'
     $programSnapshot = Join-Path $snapshot 'program'
-    foreach ($directory in @($storage, (Join-Path $install 'config'))) {
+    $targetConfigRoot = Join-Path $install 'config'
+    Assert-NetariumNoReparsePoint -Path $install
+    # Both roots are traversed recursively by Set-NetariumPrivateAcl.
+    Assert-NetariumNoReparsePoint -Path $storage -Recurse
+    Assert-NetariumNoReparsePoint -Path $targetConfigRoot -Recurse
+    if (Test-Path -LiteralPath $programSnapshot -PathType Container) {
+        foreach ($relativePath in @($manifest.ProgramItems)) {
+            $target = Join-Path $install ($relativePath -replace '/', '\')
+            if (Test-Path -LiteralPath $target) {
+                Assert-NetariumNoReparsePoint -Path $target -Recurse
+            }
+        }
+    }
+
+    foreach ($directory in @($storage, $targetConfigRoot)) {
         New-NetariumPrivateDirectory -Path $directory
     }
 
     if (Test-Path -LiteralPath $programSnapshot -PathType Container) {
         foreach ($relativePath in @($manifest.ProgramItems)) {
             $target = Join-Path $install ($relativePath -replace '/', '\')
-            if (Test-Path -LiteralPath $target) {
-                Remove-Item -LiteralPath $target -Recurse -Force -ErrorAction Stop
-            }
             $source = Join-Path $programSnapshot ($relativePath -replace '/', '\')
-            if (Test-Path -LiteralPath $source) {
-                New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force | Out-Null
-                Copy-Item -LiteralPath $source -Destination $target -Recurse -Force -ErrorAction Stop
+            if ($manifest.Stage -eq 'fresh-setup' -and
+                (Test-Path -LiteralPath $target -PathType Container) -and (Test-Path -LiteralPath $source -PathType Container)) {
+                # Retain the original directory identity and inherited ACL; replace only its contents.
+                Get-ChildItem -LiteralPath $target -Force | Remove-Item -Recurse -Force -ErrorAction Stop
+                Copy-NetariumDirectoryContents -Source $source -Destination $target
+            } else {
+                if (Test-Path -LiteralPath $target) {
+                    Remove-Item -LiteralPath $target -Recurse -Force -ErrorAction Stop
+                }
+                if (Test-Path -LiteralPath $source) {
+                    New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force | Out-Null
+                    Copy-Item -LiteralPath $source -Destination $target -Recurse -Force -ErrorAction Stop
+                }
             }
         }
     }
@@ -1793,11 +1919,14 @@ function Restore-NetariumSnapshot {
                 throw 'Snapshot contains an invalid ACL target.'
             }
             if ($name -in @('config', 'StorageDir')) { continue }
-            $path = if ($name -eq 'StorageDir') { $storage } elseif ($name) { Join-Path $install $name } else { $install }
+            $path = if ($name) { Join-Path $install $name } else { $install }
             if (Test-Path -LiteralPath $path -PathType Container) {
                 $acl = Get-Acl -LiteralPath $path
-                $acl.SetSecurityDescriptorSddlForm([string]$entry.Sddl, [System.Security.AccessControl.AccessControlSections]::Access)
-                Set-Acl -LiteralPath $path -AclObject $acl
+                $access = [System.Security.AccessControl.AccessControlSections]::Access
+                if ($acl.GetSecurityDescriptorSddlForm($access) -cne [string]$entry.Sddl) {
+                    $acl.SetSecurityDescriptorSddlForm([string]$entry.Sddl, $access)
+                    Set-Acl -LiteralPath $path -AclObject $acl -ErrorAction Stop
+                }
             }
         }
     }

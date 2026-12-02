@@ -103,7 +103,8 @@
             <button id="lp-route-auto-btn" type="button" class="btn btn-secondary btn-sm" hidden>自動経路</button>
             <button id="lp-route-help-btn" type="button" class="btn btn-secondary btn-sm"
                 aria-label="経路調整の使い方" title="経路調整の使い方"
-                aria-haspopup="dialog" aria-controls="link-route-help-dialog">？使い方</button>
+                aria-haspopup="dialog" aria-controls="link-route-help-popover" aria-expanded="false"
+                data-help-side="left">？使い方</button>
         </div>
         <div id="lp-detail-actions" class="panel-actions">
             <button id="lp-delete-btn" type="button" class="btn btn-danger btn-secondary btn-sm admin-only">

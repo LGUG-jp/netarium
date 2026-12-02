@@ -142,9 +142,19 @@ function migrateDatabase(PDO $db): void
 function migrateDatabaseToVersion1(
     PDO $db
 ): void {
-    $db->beginTransaction();
+    $started = false;
+    if (!$db->inTransaction()) {
+        $db->exec('BEGIN IMMEDIATE');
+        $started = true;
+    }
 
     try {
+        if ((int)$db->query('PRAGMA user_version')->fetchColumn() >= 1) {
+            if ($started) {
+                $db->exec('COMMIT');
+            }
+            return;
+        }
         $db->exec("
             CREATE TABLE IF NOT EXISTS users (
                 id INTEGER PRIMARY KEY
@@ -457,10 +467,12 @@ function migrateDatabaseToVersion1(
             'PRAGMA user_version = 1'
         );
 
-        $db->commit();
+        if ($started) {
+            $db->exec('COMMIT');
+        }
     } catch (Throwable $e) {
-        if ($db->inTransaction()) {
-            $db->rollBack();
+        if ($started && $db->inTransaction()) {
+            $db->exec('ROLLBACK');
         }
 
         error_log(
@@ -477,9 +489,19 @@ function migrateDatabaseToVersion1(
 function migrateDatabaseToVersion2(
     PDO $db
 ): void {
-    $db->beginTransaction();
+    $started = false;
+    if (!$db->inTransaction()) {
+        $db->exec('BEGIN IMMEDIATE');
+        $started = true;
+    }
 
     try {
+        if ((int)$db->query('PRAGMA user_version')->fetchColumn() >= 2) {
+            if ($started) {
+                $db->exec('COMMIT');
+            }
+            return;
+        }
         $db->exec("
             CREATE TABLE IF NOT EXISTS
                 view_floor_plans (
@@ -560,11 +582,13 @@ function migrateDatabaseToVersion2(
             'PRAGMA user_version = 2'
         );
 
-        $db->commit();
+        if ($started) {
+            $db->exec('COMMIT');
+        }
 
     } catch (Throwable $e) {
-        if ($db->inTransaction()) {
-            $db->rollBack();
+        if ($started && $db->inTransaction()) {
+            $db->exec('ROLLBACK');
         }
 
         error_log(
@@ -581,9 +605,19 @@ function migrateDatabaseToVersion2(
 function migrateDatabaseToVersion3(
     PDO $db
 ): void {
-    $db->beginTransaction();
+    $started = false;
+    if (!$db->inTransaction()) {
+        $db->exec('BEGIN IMMEDIATE');
+        $started = true;
+    }
 
     try {
+        if ((int)$db->query('PRAGMA user_version')->fetchColumn() >= 3) {
+            if ($started) {
+                $db->exec('COMMIT');
+            }
+            return;
+        }
         $db->exec("
             ALTER TABLE users
             ADD COLUMN auth_revision INTEGER NOT NULL DEFAULT 1
@@ -607,11 +641,13 @@ function migrateDatabaseToVersion3(
             'PRAGMA user_version = 3'
         );
 
-        $db->commit();
+        if ($started) {
+            $db->exec('COMMIT');
+        }
 
     } catch (Throwable $e) {
-        if ($db->inTransaction()) {
-            $db->rollBack();
+        if ($started && $db->inTransaction()) {
+            $db->exec('ROLLBACK');
         }
 
         error_log(
@@ -628,9 +664,19 @@ function migrateDatabaseToVersion3(
 function migrateDatabaseToVersion4(
     PDO $db
 ): void {
-    $db->beginTransaction();
+    $started = false;
+    if (!$db->inTransaction()) {
+        $db->exec('BEGIN IMMEDIATE');
+        $started = true;
+    }
 
     try {
+        if ((int)$db->query('PRAGMA user_version')->fetchColumn() >= 4) {
+            if ($started) {
+                $db->exec('COMMIT');
+            }
+            return;
+        }
         $db->exec("
             ALTER TABLE users
             ADD COLUMN password_revision INTEGER NOT NULL DEFAULT 1
@@ -640,11 +686,13 @@ function migrateDatabaseToVersion4(
             'PRAGMA user_version = 4'
         );
 
-        $db->commit();
+        if ($started) {
+            $db->exec('COMMIT');
+        }
 
     } catch (Throwable $e) {
-        if ($db->inTransaction()) {
-            $db->rollBack();
+        if ($started && $db->inTransaction()) {
+            $db->exec('ROLLBACK');
         }
 
         error_log(
@@ -661,9 +709,19 @@ function migrateDatabaseToVersion4(
 function migrateDatabaseToVersion5(
     PDO $db
 ): void {
-    $db->beginTransaction();
+    $started = false;
+    if (!$db->inTransaction()) {
+        $db->exec('BEGIN IMMEDIATE');
+        $started = true;
+    }
 
     try {
+        if ((int)$db->query('PRAGMA user_version')->fetchColumn() >= 5) {
+            if ($started) {
+                $db->exec('COMMIT');
+            }
+            return;
+        }
         $db->exec("
             ALTER TABLE devices
             ADD COLUMN management_scheme TEXT NOT NULL DEFAULT '' CHECK (management_scheme IN ('','http','https','ssh'))
@@ -729,11 +787,13 @@ function migrateDatabaseToVersion5(
             'PRAGMA user_version = 5'
         );
 
-        $db->commit();
+        if ($started) {
+            $db->exec('COMMIT');
+        }
 
     } catch (Throwable $e) {
-        if ($db->inTransaction()) {
-            $db->rollBack();
+        if ($started && $db->inTransaction()) {
+            $db->exec('ROLLBACK');
         }
 
         error_log(

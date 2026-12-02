@@ -127,8 +127,8 @@
                     </div>
 
                     <div class="account-form-actions">
-                        <button type="button" class="btn btn-secondary btn-sm" id="user-create-cancel-btn">
-                            閉じる
+                        <button type="button" class="btn btn-cancel" id="user-create-cancel-btn">
+                            キャンセル
                         </button>
                         <button type="submit" class="btn btn-primary btn-sm">
                             利用者を登録

@@ -60,9 +60,10 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
       - name: Build and smoke-test Docker image
+        env:
+          VERSION_TAG: ${{ needs.finalize.outputs.version }}
         run: |
           IMAGE_NAME="ghcr.io/lgug-jp/netarium"
-          VERSION_TAG="${{ needs.finalize.outputs.version }}"
           TARGET_IMAGE="${IMAGE_NAME}:${VERSION_TAG}"
           echo "Building ${TARGET_IMAGE} (linux/amd64)..."
           docker build --platform linux/amd64 -t "${TARGET_IMAGE}" .
@@ -75,10 +76,26 @@ jobs:
               if (!extension_loaded($ext)) { fwrite(STDERR, "Missing extension: $ext\n"); exit(1); }
           }
           $sqliteVer = SQLite3::version()["versionString"];
-          if (version_compare($sqliteVer, "3.51.3", "<")) {
-              fwrite(STDERR, "SQLite version below 3.51.3: $sqliteVer\n"); exit(1);
+          if (version_compare($sqliteVer, "3.54.1", "<")) {
+              fwrite(STDERR, "SQLite version below 3.54.1: $sqliteVer\n"); exit(1);
           }
           echo "PHP ", PHP_VERSION, " / SQLite ", $sqliteVer, "\n";
+          '
+          docker run --rm --platform linux/amd64 "${TARGET_IMAGE}" sh -ec '
+          APACHE_VER=$(dpkg-query -W -f="\${Version}" apache2)
+          if ! dpkg --compare-versions "$APACHE_VER" ge "2.4.71-1~deb13u1"; then
+              echo "Apache version below 2.4.71-1~deb13u1: $APACHE_VER" >&2
+              exit 1
+          fi
+          if ! APACHE_MODULES=$(apache2ctl -M); then
+              echo "Failed to query Apache modules" >&2
+              exit 1
+          fi
+          if printf "%s\n" "$APACHE_MODULES" | grep -q "http2_module"; then
+              echo "Unexpected http2_module enabled" >&2
+              exit 1
+          fi
+          echo "Apache $APACHE_VER (http2_module disabled)"
           '
           docker run --rm --platform linux/amd64 "${TARGET_IMAGE}" apache2ctl -t
       - name: Log in to GitHub Container Registry
@@ -88,9 +105,10 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Push fixed version image to GHCR
+        env:
+          VERSION_TAG: ${{ needs.finalize.outputs.version }}
         run: |
           IMAGE_NAME="ghcr.io/lgug-jp/netarium"
-          VERSION_TAG="${{ needs.finalize.outputs.version }}"
           TARGET_IMAGE="${IMAGE_NAME}:${VERSION_TAG}"
           echo "Publishing ${TARGET_IMAGE} to GHCR..."
           docker push "${TARGET_IMAGE}"

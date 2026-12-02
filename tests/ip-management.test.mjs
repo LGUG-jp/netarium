@@ -96,7 +96,7 @@ test('IP管理の階層・一括作成・候補選択・409保持・閲覧権限
         if (conflict && action !== 'load_ip_management') return new Response(JSON.stringify({ error: '競合しています' }), { status: 409 });
         if (serverError && action === 'reclassify_ips') return new Response(JSON.stringify({ error: '再分類の保存失敗' }), { status: 500 });
         if (action === 'create_ip_network') snapshot = { ...snapshot, revision: snapshot.revision + 1, address_spaces: [{ id: 1, name: input.name }, ...snapshot.address_spaces.filter(row => row.id !== 1)],
-            ip_segments: [{ id: 11, address_space_id: 1, ...input.segment }], created_address_space_id: 1, created_segment_id: 11 };
+            ip_segments: [{ id: 11, address_space_id: 1, ...input.segment, name: input.segment.name.trim() }], created_address_space_id: 1, created_segment_id: 11 };
         if (action === 'save_ip_segment') snapshot = { ...snapshot, revision: snapshot.revision + 1,
             ip_segments: input.id ? snapshot.ip_segments.map(row => row.id === input.id ? { ...row, ...input } : row)
                 : [...snapshot.ip_segments, { id: 13, ...input }] };
@@ -138,18 +138,30 @@ test('IP管理の階層・一括作成・候補選択・409保持・閲覧権限
     window.APP_CONFIG.user.isAdmin = false;
     await openIpManagement();
     const overlay = document.getElementById('ip-management-overlay');
+    assert.equal(document.activeElement, overlay.querySelector('.ip-management-refresh-btn'));
     assert.ok(!overlay.querySelectorAll('button').some(button => button.textContent === 'ネットワークを登録'));
     assert.match(overlay.textContent, /ネットワークは未登録/);
     closeIpManagement(); window.APP_CONFIG.user.isAdmin = true; await openIpManagement();
     const header = overlay.querySelector('.modal-header');
-    assert.deepEqual(header.querySelectorAll('button').map(button => button.textContent), ['更新', '×']);
+    assert.deepEqual(header.querySelectorAll('button').map(button => button.textContent), ['？IP管理の仕組み', '更新', '×']);
     const close = header.querySelector('.modal-close-btn');
     assert.equal(close.type, 'button'); assert.equal(close.getAttribute('aria-label'), '閉じる');
-    assert.ok(header.querySelectorAll('button')[0].classList.contains('btn-secondary'));
+    assert.ok(header.querySelector('.ip-management-refresh-btn').classList.contains('btn-secondary'));
+    const helpButton = header.querySelector('#ip-management-help-btn');
+    const help = document.getElementById(helpButton.getAttribute('aria-controls'));
+    assert.ok(helpButton.classList.contains('btn-tertiary'));
+    assert.equal(help.hidden, true);
+    assert.equal(helpButton.getAttribute('aria-expanded'), 'false');
+    await helpButton.click();
+    assert.equal(help.hidden, false);
+    assert.equal(helpButton.getAttribute('aria-expanded'), 'true');
+    assert.equal(document.activeElement, help.querySelector('.modal-close-btn'));
     const registration = overlay.querySelectorAll('button').find(button => button.textContent === 'ネットワークを登録');
     assert.ok(registration.parentElement.classList.contains('ip-management-section-header'));
     assert.ok(registration.classList.contains('btn-primary'));
     await click('ネットワークを登録');
+    assert.equal(help.hidden, true);
+    assert.equal(helpButton.getAttribute('aria-expanded'), 'false');
     let panel = overlay.querySelector('form');
     assert.equal(overlay.querySelector('input[type="search"]'), null);
     assert.ok(!overlay.querySelectorAll('button').some(button => button.textContent === 'ネットワークを登録'));
@@ -163,13 +175,25 @@ test('IP管理の階層・一括作成・候補選択・409保持・閲覧権限
     await fill(panel, 'cidr', '192.0.2.17/24');
     assert.match(panel.textContent, /192.0.2.0\/24.*255.255.255.0/s);
     assert.match(panel.textContent, /192.0.2.1 ～ 192.0.2.254 \/ ホスト数: 254/);
+    const validName = '𠮷'.repeat(100);
+    const segmentNameInput = await fill(panel, 'segment_name', `${validName}x`);
+    const beforeInvalidName = requests.length;
+    await submitForm(panel);
+    assert.equal(requests.length, beforeInvalidName);
+    assert.equal(segmentNameInput.value, `${validName}x`);
+    assert.equal(document.activeElement, segmentNameInput);
+    const nameError = document.getElementById(segmentNameInput.getAttribute('aria-describedby'));
+    assert.match(nameError.textContent, /セグメント名は100文字以内/);
+    await fill(panel, 'segment_name', ` ${validName} `);
+    assert.equal(nameError.hidden, true);
     await panel.dispatch('submit'); await settle();
     assert.equal(requests.at(-1).action, 'create_ip_network');
     assert.equal(requests.at(-1).input.expected_revision, 7);
+    assert.equal(requests.at(-1).input.segment.name, ` ${validName} `);
     assert.equal(requests.at(-1).input.segment.cidr, '192.0.2.0/24');
     assert.equal(requests.at(-1).input.segment.vlan_id, null);
     assert.equal(overlay.querySelector('form'), null);
-    assert.match(overlay.textContent, /現在位置: ネットワーク区分一覧 › 本番 › LAN/);
+    assert.ok(overlay.textContent.includes(`現在位置: ネットワーク区分一覧 › 本番 › ${validName}`));
     assert.equal(overlay.querySelectorAll('h3').length, 1);
     assert.match(overlay.textContent, /登録済みのIPはありません/);
     assert.match(overlay.textContent, /0 \/ 0ページ/);
@@ -204,10 +228,12 @@ test('IP管理の階層・一括作成・候補選択・409保持・閲覧権限
         device_id: index + 1, device_name: index >= 60 ? 'ページ外対象' : '通常', kind: 'management', id: null,
         ip: `192.0.2.${index + 1}`, segment_id: 11, address_space_id: 1
     })) };
-    await click('更新'); await click('本番'); await click('LAN / 192.0.2.0/24');
+    await click('更新'); await click('本番'); await click(`${validName} / 192.0.2.0/24`);
     await click('次の50件'); assert.match(overlay.textContent, /2 \/ 2ページ/);
     const search = overlay.querySelectorAll('input').find(input => input.type === 'search');
+    await helpButton.click();
     search.focus(); search.value = 'ページ外対象'; search.setSelectionRange(6, 6); await search.dispatch('input');
+    assert.equal(help.hidden, true);
     assert.ok(document.activeElement === search); assert.ok(overlay.querySelector('input[type="search"]') === search);
     assert.equal(search.selectionStart, 6);
     assert.match(overlay.textContent, /1 \/ 1ページ（検索一致 20 IP）/);
@@ -517,7 +543,9 @@ test('IP管理の階層・一括作成・候補選択・409保持・閲覧権限
         { ...direct, kind: 'management', id: null, device_name: '同じ機器', segment_id: null }
     ] };
     window.APP_CONFIG.user.isAdmin = false;
+    await helpButton.click();
     await openIpManagement({ target: direct });
+    assert.equal(help.hidden, true);
     assert.match(overlay.textContent, /現在位置: ネットワーク区分一覧 › 未分類/);
     assert.equal(overlay.querySelector('input[type="search"]').value, '');
     let highlighted = overlay.querySelectorAll('.ip-management-target');
@@ -549,9 +577,14 @@ test('IP管理の階層・一括作成・候補選択・409保持・閲覧権限
     await click('ネットワーク区分一覧'); await click('ネットワークを登録');
     panel = overlay.querySelector('form'); await fill(panel, 'name', '破棄しない入力');
     before = requests.length;
+    await helpButton.click();
+    assert.equal(overlay.querySelector('form'), panel);
     const blockedOpen1 = openIpManagement({ target: direct }); await settle();
     await confirmModal('cancel'); await blockedOpen1;
     assert.ok(overlay.querySelector('form') === panel); assert.equal(requests.length, before);
+    assert.equal(panel.querySelector('[name="name"]').value, '破棄しない入力');
+    assert.equal(help.hidden, true);
+    assert.equal(document.activeElement, helpButton);
     snapshot = { ...snapshot, ip_records: [{ ...direct, segment_id: null }] };
     const allowedOpen1 = openIpManagement({ target: direct }); await settle();
     await confirmModal('confirm'); await allowedOpen1;
@@ -1408,7 +1441,7 @@ test('#374: 両フォームの到達性、dirty/409、警告付き保存、監�
     assert.equal(selected(), 'unset');
     let panel = overlay.querySelector('form');
     const field = panel.querySelector('fieldset');
-    assert.equal(panel.children.indexOf(field), panel.children.indexOf(panel.querySelector('[name="name"]').parentElement) + 1);
+    assert.ok(field.previousElementSibling.contains(panel.querySelector('[name="name"]')), '区分名の直後');
     assert.ok(panel.children.indexOf(field) < panel.children.indexOf(panel.querySelector('details')));
     assert.match(field.textContent, /実際のネットワーク構成・通信経路を確認して設定してください/);
     assert.match(field.textContent, /この設定では、サーバーの通信経路は変更されません/);
@@ -1429,7 +1462,7 @@ test('#374: 両フォームの到達性、dirty/409、警告付き保存、監�
     await click('ネットワーク区分一覧'); await click('本番'); await click('ネットワーク区分を編集');
     assert.equal(selected(), 'unset');
     panel = overlay.querySelector('form');
-    assert.equal(panel.children.indexOf(panel.querySelector('fieldset')), 2, '区分名直下');
+    assert.ok(panel.querySelector('fieldset').previousElementSibling.contains(panel.querySelector('[name="name"]')), '区分名の直後');
     assert.equal(panel.querySelector('.ip-management-reachability-warning').hidden, false, '到達可能と別機器の未設定も警告する');
     assert.match(panel.querySelector('.ip-management-reachability-warning').textContent, /未設定/);
     await choose('reachable');

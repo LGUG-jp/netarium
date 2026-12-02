@@ -26,6 +26,7 @@
 @import "./css/components/status_bar.css";
 @import "./css/components/toast.css";
 @import "./css/components/canvas_context_toolbar.css";
+@import "./css/components/help_popover.css";
 @import "./css/components/auth.css";
 
 /* 6. Modals & Dialogs */

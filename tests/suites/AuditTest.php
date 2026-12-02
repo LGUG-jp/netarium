@@ -1249,4 +1249,206 @@ class AuditTest extends TestCase
             $server->stop();
         }
     }
+
+    public function testPruneAuditLogsCliRejectsTraversalAndRecoverAdminClosesSetup(): void
+    {
+        $root = dirname(__DIR__, 2);
+        foreach (['relative/audit', $root . DIRECTORY_SEPARATOR . '..' . DIRECTORY_SEPARATOR . 'evil', 'C:\\netarium\\..\\evil'] as $badDir) {
+            $out = [];
+            $code = 0;
+            exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($root . '/scripts/prune-audit-logs.php') . ' --audit-log-dir=' . escapeshellarg($badDir) . ' 2>&1', $out, $code);
+            $this->assertSame(1, $code, 'Expected CLI rejection for ' . $badDir);
+        }
+        $rootDirs = ['/', '/./'];
+        if (PHP_OS_FAMILY === 'Windows') {
+            $rootDirs[] = 'C:\\';
+            $rootDirs[] = '\\\\example.test\\audit-share\\';
+        }
+        foreach ($rootDirs as $rootDir) {
+            foreach (['--audit-log-dir=', '--storage-dir='] as $option) {
+                $out = [];
+                $code = 0;
+                exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($root . '/scripts/prune-audit-logs.php') . ' ' . $option . escapeshellarg($rootDir) . ' 2>&1', $out, $code);
+                $this->assertSame(1, $code);
+                $this->assertStringContains('ルートディレクトリは指定できません', implode("\n", $out));
+            }
+        }
+
+        $tmp = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'netarium_recover_meta_' . bin2hex(random_bytes(6));
+        mkdir($tmp . DIRECTORY_SEPARATOR . 'db', 0700, true);
+        mkdir($tmp . DIRECTORY_SEPARATOR . 'temp', 0700, true);
+        mkdir($tmp . DIRECTORY_SEPARATOR . 'logs' . DIRECTORY_SEPARATOR . 'audit', 0700, true);
+        if (DIRECTORY_SEPARATOR === '\\') {
+            $winStorage = str_replace('/', '\\', $tmp);
+            $pruneOut = [];
+            $pruneCode = 0;
+            exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($root . '/scripts/prune-audit-logs.php') . ' --storage-dir=' . escapeshellarg($winStorage) . ' 2>&1', $pruneOut, $pruneCode);
+            $this->assertSame(0, $pruneCode, 'Valid Windows backslash path must succeed: ' . implode("\n", $pruneOut));
+
+            $jTarget = $tmp . DIRECTORY_SEPARATOR . 'real_dir';
+            $jLink = $tmp . DIRECTORY_SEPARATOR . 'link_dir';
+            mkdir($jTarget, 0700, true);
+            mkdir($jTarget . DIRECTORY_SEPARATOR . 'audit', 0700, true);
+            exec('cmd /c mklink /J ' . escapeshellarg($jLink) . ' ' . escapeshellarg($jTarget) . ' 2>&1', $mOut, $mCode);
+            if ($mCode === 0) {
+                try {
+                    $this->assertTrue(\Netarium\Core\AuditLog::containsSymlinkInPath($jLink . '\\audit'));
+                    $ancOut = [];
+                    $ancCode = 0;
+                    exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($root . '/scripts/prune-audit-logs.php') . ' --audit-log-dir=' . escapeshellarg($jLink . '\\audit') . ' 2>&1', $ancOut, $ancCode);
+                    $this->assertSame(1, $ancCode, 'Ancestor link must be rejected by prune-audit-logs.php');
+                } finally {
+                    @rmdir($jLink);
+                    @rmdir($jTarget . DIRECTORY_SEPARATOR . 'audit');
+                    @rmdir($jTarget);
+                }
+            }
+        }
+        $dbFile = $tmp . DIRECTORY_SEPARATOR . 'db' . DIRECTORY_SEPARATOR . 'data.sqlite';
+        $pwFile = $tmp . DIRECTORY_SEPARATOR . 'pw.txt';
+        file_put_contents($pwFile, 'StrongRecovery#Pass-493!');
+        try {
+            $db = new PDO('sqlite:' . $dbFile, null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+            \Netarium\Core\Database::initialize($db);
+            $db->prepare("INSERT OR REPLACE INTO app_meta (meta_key, meta_value) VALUES ('setup_bootstrap_sha256', ?)")->execute([str_repeat('a', 64)]);
+            $db = null;
+
+            $out = [];
+            $code = 0;
+            exec(
+                escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($root . '/scripts/recover-admin.php')
+                . ' --db=' . escapeshellarg($dbFile)
+                . ' --username=recover493'
+                . ' --password-file=' . escapeshellarg($pwFile) . ' 2>&1',
+                $out,
+                $code
+            );
+            $this->assertSame(0, $code, implode("\n", $out));
+
+            $verify = new PDO('sqlite:' . $dbFile, null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+            $this->assertSame('1', $verify->query("SELECT meta_value FROM app_meta WHERE meta_key = 'setup_completed'")->fetchColumn());
+            $this->assertFalse($verify->query("SELECT meta_value FROM app_meta WHERE meta_key = 'setup_bootstrap_sha256'")->fetchColumn());
+            $verify = null;
+        } finally {
+            @unlink($pwFile);
+            @unlink($dbFile);
+            @unlink($dbFile . '-wal');
+            @unlink($dbFile . '-shm');
+            foreach (glob($tmp . DIRECTORY_SEPARATOR . 'logs' . DIRECTORY_SEPARATOR . 'audit' . DIRECTORY_SEPARATOR . '*') ?: [] as $f) {
+                @unlink($f);
+            }
+            @unlink($tmp . DIRECTORY_SEPARATOR . 'temp' . DIRECTORY_SEPARATOR . 'operation.lock');
+            @rmdir($tmp . DIRECTORY_SEPARATOR . 'logs' . DIRECTORY_SEPARATOR . 'audit');
+            @rmdir($tmp . DIRECTORY_SEPARATOR . 'logs');
+            @rmdir($tmp . DIRECTORY_SEPARATOR . 'temp');
+            @rmdir($tmp . DIRECTORY_SEPARATOR . 'db');
+            @rmdir($tmp);
+        }
+    }
+
+    public function testInvalidCsrfOnLoginUsesSecurityEventAndPingIsAudited(): void
+    {
+        $server = new TestServer();
+        try {
+            $server->start();
+            $auditDir = $server->getTempDir() . DIRECTORY_SEPARATOR . 'logs' . DIRECTORY_SEPARATOR . 'audit';
+
+            $anon = new TestHttpClient($server->getBaseUrl());
+            $anon->get('/login.php')->assertStatus(200);
+            $beforeEntries = $this->readAuditEntries($auditDir);
+            $beforeLoginCount = count(array_filter($beforeEntries, static fn($e) => ($e['event'] ?? '') === 'auth.login'));
+            $beforeCsrfCount = count(array_filter($beforeEntries, static fn($e) => ($e['event'] ?? '') === 'auth.csrf_denied'));
+
+            $anon->postForm('/login.php', [
+                'csrf_token' => 'invalid-csrf-token',
+                'username' => 'admin',
+                'password' => 'admin123',
+            ])->assertStatus(200);
+
+            $afterEntries = $this->readAuditEntries($auditDir);
+            $afterLoginCount = count(array_filter($afterEntries, static fn($e) => ($e['event'] ?? '') === 'auth.login'));
+            $afterCsrfCount = count(array_filter($afterEntries, static fn($e) => ($e['event'] ?? '') === 'auth.csrf_denied'));
+            $this->assertSame($beforeLoginCount, $afterLoginCount, 'Invalid CSRF on login.php must not write auth.login via AuditLog::begin');
+            $this->assertSame($beforeCsrfCount + 1, $afterCsrfCount);
+
+            $admin = new TestHttpClient($server->getBaseUrl());
+            $this->assertTrue($admin->login('admin', 'admin123'));
+            $load = $admin->get('/api.php?action=load')->assertOk()->getJson();
+            $admin->postJson('/api.php?action=ping', [
+                'targets' => [],
+                'revision' => (int)$load['revision'],
+            ])->assertOk();
+
+            $pingEntries = array_values(array_filter(
+                $this->readAuditEntries($auditDir),
+                static fn($e) => ($e['event'] ?? '') === 'monitoring.ping' && ($e['outcome'] ?? '') === 'success'
+            ));
+            $this->assertCount(1, $pingEntries);
+            $this->assertSame(0, (int)$pingEntries[0]['target_count']);
+            $this->assertSame(200, (int)$pingEntries[0]['http_status']);
+        } finally {
+            $server->stop();
+        }
+    }
+
+    public function testLoginRateLimitUsesBoundedSecurityAuditLog(): void
+    {
+        $prepend = tempnam(sys_get_temp_dir(), 'netarium-rate-clock-');
+        $clock = $prepend . '.clock';
+        file_put_contents($clock, '1700001000');
+        file_put_contents($prepend, '<?php namespace Netarium\\Core; function time(): int { return (int)file_get_contents('
+            . var_export($clock, true) . '); }');
+        $server = new TestServer(null, $prepend);
+        try {
+            $server->start();
+            $auditDir = $server->getTempDir() . DIRECTORY_SEPARATOR . 'logs' . DIRECTORY_SEPARATOR . 'audit';
+            $unauth = new TestHttpClient($server->getBaseUrl());
+
+            for ($i = 0; $i < 5; $i++) {
+                $lp = $unauth->get('/login.php')->assertStatus(200);
+                preg_match('/name="csrf_token"\s+value="([^"]+)"/', $lp->getBody(), $m);
+                $unauth->postForm('/login.php', [
+                    'csrf_token' => $m[1],
+                    'username' => 'admin',
+                    'password' => 'WrongPassword#490!',
+                ])->assertStatus(200);
+            }
+
+            $unauth->postForm('/login.php', ['csrf_token' => 'invalid'])->assertStatus(200);
+            $accessStatePath = $auditDir . DIRECTORY_SEPARATOR . '.security-window';
+            $accessStateBefore = file_get_contents($accessStatePath);
+            $this->assertTrue(is_string($accessStateBefore));
+
+            $before = count($this->readAuditEntries($auditDir));
+            for ($i = 0; $i < 12; $i++) {
+                $lp = $unauth->get('/login.php')->assertStatus(200);
+                preg_match('/name="csrf_token"\s+value="([^"]+)"/', $lp->getBody(), $m);
+                $unauth->postForm('/login.php', [
+                    'csrf_token' => $m[1],
+                    'username' => 'admin',
+                    'password' => 'WrongPassword#490!',
+                ])->assertStatus(200);
+            }
+            $added = array_slice($this->readAuditEntries($auditDir), $before);
+            $this->assertCount(11, $added);
+            $startedCount = count(array_filter($added, static fn($e) => ($e['outcome'] ?? '') === 'started'));
+            $this->assertSame(0, $startedCount, 'Rate-limited rejections must not emit started audit entries');
+            for ($i = 0; $i < 10; $i++) {
+                $this->assertSame('auth.login', $added[$i]['event']);
+                $this->assertSame('failure', $added[$i]['outcome']);
+                $this->assertSame(429, $added[$i]['http_status']);
+                $this->assertSame(['rate_limited'], $added[$i]['codes']);
+                $this->assertSame('admin', $added[$i]['subject_username']);
+            }
+            $this->assertSame('audit.security_suppressed', $added[10]['event']);
+            $this->assertSame(['rate_limited'], $added[10]['codes']);
+            $this->assertSame(null, $added[10]['subject_username']);
+            // The previous release rejects unknown keys in this shared state file.
+            $this->assertSame($accessStateBefore, file_get_contents($accessStatePath));
+        } finally {
+            $server->stop();
+            @unlink($clock);
+            @unlink($prepend);
+        }
+    }
 }

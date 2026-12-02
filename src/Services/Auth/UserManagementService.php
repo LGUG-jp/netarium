@@ -6,12 +6,28 @@ namespace Netarium\Services\Auth;
 use PDO;
 use PDOException;
 use Netarium\Core\ApiException;
+use Netarium\Core\ResourceId;
 
 class UserManagementService
 {
     public function __construct(
         private PDO $db
     ) {
+    }
+
+    private static function parseUserId(mixed $value): int
+    {
+        if (
+            (!is_int($value) && !(is_string($value) && preg_match('/\A[1-9][0-9]*\z/', $value) === 1))
+            || filter_var($value, FILTER_VALIDATE_INT) === false
+        ) {
+            throw new ApiException('利用者IDが不正です', 400);
+        }
+        $id = (int)$value;
+        if ($id < 1 || $id > ResourceId::MAX) {
+            throw new ApiException('利用者IDが不正です', 400);
+        }
+        return $id;
     }
 
     public function listUsers(): array
@@ -117,13 +133,9 @@ class UserManagementService
 
     public function updateUser(array $input): array
     {
-        $id = (int)($input['id'] ?? 0);
+        $id = self::parseUserId($input['id'] ?? null);
         $role = (string)($input['role'] ?? '');
         $isActive = $this->normalizeActive($input['is_active'] ?? null);
-
-        if ($id <= 0) {
-            throw new ApiException('利用者IDが不正です', 400);
-        }
 
         if (!in_array($role, ['admin', 'viewer'], true)) {
             throw new ApiException('権限が不正です', 400);
@@ -221,10 +233,7 @@ class UserManagementService
 
     public function deleteUser(array $input): array
     {
-        $id = (int)($input['id'] ?? 0);
-        if ($id <= 0) {
-            throw new ApiException('利用者IDが不正です', 400);
-        }
+        $id = self::parseUserId($input['id'] ?? null);
         if ($id === \currentUserId()) {
             throw new ApiException('自分自身は削除できません', 409);
         }
@@ -272,10 +281,7 @@ class UserManagementService
 
     public function restoreUser(array $input): array
     {
-        $id = (int)($input['id'] ?? 0);
-        if ($id <= 0) {
-            throw new ApiException('利用者IDが不正です', 400);
-        }
+        $id = self::parseUserId($input['id'] ?? null);
 
         $this->db->exec('BEGIN IMMEDIATE');
         try {
@@ -313,12 +319,9 @@ class UserManagementService
 
     public function resetPassword(array $input): array
     {
-        $id = (int)($input['id'] ?? 0);
+        $id = self::parseUserId($input['id'] ?? null);
         $password = (string)($input['password'] ?? '');
         $passwordConfirm = (string)($input['password_confirm'] ?? '');
-        if ($id <= 0) {
-            throw new ApiException('利用者IDが不正です', 400);
-        }
         $this->db->exec('BEGIN IMMEDIATE');
         try {
             $stmt = $this->db->prepare('SELECT username, deleted_at FROM users WHERE id = :id');

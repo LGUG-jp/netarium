@@ -22,6 +22,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
     $token = (string)($_POST['csrf_token'] ?? '');
     if ($token === '' || !hash_equals(getCsrfToken(), $token)) {
         http_response_code(403);
+        recordAccessDenial('invalid_csrf');
         $error = '画面の有効期限が切れました。再読み込みしてください';
     } else {
         try {

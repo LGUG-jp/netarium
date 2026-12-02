@@ -1361,4 +1361,98 @@ class CsvTest extends TestCase
             $this->assertSame(['ip' => '198.51.100.20', 'ip_segment_id' => null, 'status' => 'unknown'], $stored);
         });
     }
+
+    public function testCsvExportSanitizesLeadingWhitespaceFormulaCells(): void
+    {
+        $this->withCsvFixture(function (TestHttpClient $client, \PDO $db, string $path): void {
+            $id = (int)$db->query('SELECT MIN(id) FROM devices')->fetchColumn();
+            $db->prepare('UPDATE devices SET location = ?, manufacturer = ?, model = ? WHERE id = ?')
+                ->execute(["\u{3000}=1+1", "\u{200B}+2", " \t@SUM(A1)", $id]);
+
+            $export = $client->get('/api.php?action=export_devices_csv')->assertStatus(200)->getBody();
+            $rows = $this->parseCsv($export);
+            array_shift($rows);
+            $targetRow = null;
+            foreach ($rows as $row) {
+                if ((int)$row[0] === $id) {
+                    $targetRow = $row;
+                    break;
+                }
+            }
+            $this->assertNotNull($targetRow);
+            $this->assertSame("'\u{3000}=1+1", $targetRow[7]);
+            $this->assertSame("'\u{200B}+2", $targetRow[8]);
+            $this->assertSame("' \t@SUM(A1)", $targetRow[9]);
+
+            $data = $client->get('/api.php?action=load')->assertOk()->getJson();
+            file_put_contents($path, $export);
+            $preview = $this->previewCsv($client, $path, (int)$data['revision']);
+            $this->assertSame(0, $preview['summary']['error']);
+            $this->assertSame(0, $preview['summary']['update']);
+            $this->assertSame(count($rows), $preview['summary']['unchanged']);
+        });
+    }
+
+    public function testCsvPreviewRejectsDeviceAndAdditionalIpLimitExceedance(): void
+    {
+        $this->withCsvFixture(function (TestHttpClient $client, \PDO $db, string $path): void {
+            $service = new \Netarium\Services\Csv\CsvImportExportService($db);
+            $existingCount = (int)$db->query('SELECT COUNT(*) FROM devices')->fetchColumn();
+
+            $additionalJson = json_encode([
+                ['ip' => '192.0.2.51', 'label' => 'a'],
+                ['ip' => '192.0.2.52', 'label' => 'b'],
+            ], JSON_THROW_ON_ERROR);
+            $rowOverIp = $this->csvDeviceRow(['name' => 'CsvLimitIp', 'type' => 'switch', 'ip' => '192.0.2.50'], $additionalJson);
+            $rowNewOk = $this->csvDeviceRow(['name' => 'CsvLimitDev1', 'type' => 'switch', 'ip' => '192.0.2.53']);
+            $rowNewOver = $this->csvDeviceRow(['name' => 'CsvLimitDev2', 'type' => 'switch', 'ip' => '192.0.2.54']);
+            $this->writeCsvRows($client, $path, [$rowNewOk, $rowNewOver, $rowOverIp]);
+
+            $parsed = $service->parseAndValidateDevicesCsvImport($path, 5000, [
+                'max_devices' => $existingCount + 1,
+                'max_additional_ips_per_device' => 1,
+            ]);
+            $this->assertSame(1, $parsed['summary']['insert']);
+            $this->assertSame(2, $parsed['summary']['error']);
+            $this->assertSame('insert', $parsed['rows'][0]['operation']);
+            $this->assertSame('error', $parsed['rows'][1]['operation']);
+            $this->assertStringContains('機器は最大', $parsed['rows'][1]['errors'][0]);
+            $this->assertSame('error', $parsed['rows'][2]['operation']);
+            $this->assertStringContains('追加IPは最大1件', implode(' ', $parsed['rows'][2]['errors']));
+        });
+    }
+
+    public function testCsvKeepsAndReducesAdditionalIpsAboveLimitButRejectsGrowth(): void
+    {
+        $this->withCsvFixture(function (TestHttpClient $client, \PDO $db, string $path): void {
+            $load = static fn(): array => $client->get('/api.php?action=load')->assertOk()->getJson();
+            $id = $load()['devices'][0]['id'];
+            $ips = array_map(static fn(int $i): array => ['ip' => "192.0.2.{$i}", 'label' => ''], range(1, 102));
+            $insert = $db->prepare('INSERT INTO device_ip_addresses (device_id, ip, label, sort_order) VALUES (?, ?, ?, ?)');
+            foreach ($ips as $index => $row) {
+                $insert->execute([$id, $row['ip'], $row['label'], $index]);
+            }
+            $reduced = array_slice($ips, 0, 101);
+            foreach (['' => $ips, json_encode($reduced, JSON_THROW_ON_ERROR) => $reduced] as $cell => $expected) {
+                $data = $load();
+                $device = $data['devices'][0];
+                $device['name'] .= ' (CSV)';
+                $this->writeCsvRows($client, $path, [$this->csvDeviceRow($device, $cell)]);
+                $preview = $this->previewCsv($client, $path, (int)$data['revision']);
+                $this->assertSame('update', $preview['rows'][0]['operation']);
+                $client->postJson('/api.php?action=commit_devices_csv_import', [
+                    'import_token' => $preview['import_token'], 'revision' => (int)$data['revision'],
+                ])->assertOk();
+                $saved = $load()['devices'][0];
+                $this->assertSame($device['name'], $saved['name']);
+                $this->assertSame($expected, $this->additionalIpValues($saved['additional_ips']));
+            }
+            $data = $load();
+            $this->writeCsvRows($client, $path, [$this->csvDeviceRow($data['devices'][0], json_encode($ips, JSON_THROW_ON_ERROR))]);
+            $preview = $this->previewCsv($client, $path, (int)$data['revision']);
+            $this->assertSame('error', $preview['rows'][0]['operation']);
+            $this->assertStringContains('設定上限の100件を超えています。現在の101件より増やせません', implode(' ', $preview['rows'][0]['errors']));
+            $this->assertSame($reduced, $this->additionalIpValues($load()['devices'][0]['additional_ips']));
+        });
+    }
 }

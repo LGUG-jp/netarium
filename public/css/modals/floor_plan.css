@@ -195,29 +195,6 @@
     outline-offset: 2px;
 }
 
-.floor-plan-toolbar-help-content {
-    position: absolute;
-    top: 100%;
-    right: 0;
-    width: min(420px, 100%);
-    max-height: 50vh;
-    overflow-y: auto;
-    padding: var(--space-3);
-    border: 1px solid var(--border-light);
-    border-radius: var(--radius-sm);
-    background: var(--bg-panel);
-    box-shadow: var(--shadow-md);
-    font-size: 12px;
-}
-
-.floor-plan-toolbar-help-content p {
-    margin: 0 0 var(--space-2);
-}
-
-.floor-plan-toolbar-help-content p:last-child {
-    margin-bottom: 0;
-}
-
 .floor-plan-image.adjustable {
     pointer-events: auto;
     cursor: move;

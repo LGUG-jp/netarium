@@ -141,9 +141,10 @@
                     <button
                         id="management-connection-ssh-help-btn"
                         type="button"
-                        class="btn btn-tertiary btn-sm management-connection-ssh-help-btn"
+                        class="btn btn-tertiary btn-sm"
                         aria-haspopup="dialog"
-                        aria-controls="management-ssh-help-dialog"
+                        aria-controls="management-ssh-help-popover"
+                        aria-expanded="false"
                         hidden
                     >
                         ? 接続方法
@@ -171,79 +172,21 @@
         </section>
     </div>
 
-    <!-- SSH接続事前設定ミニヘルプダイアログ -->
-    <div
-        id="management-ssh-help-overlay"
-        class="placement-manager-overlay management-ssh-help-overlay"
-        hidden
-    >
-        <section
-            id="management-ssh-help-dialog"
-            class="
-                placement-manager-dialog
-                management-ssh-help-dialog
-            "
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="management-ssh-help-title"
-            tabindex="-1"
-        >
-            <header class="placement-manager-header">
-                <div>
-                    <h2 id="management-ssh-help-title">
-                        SSH接続について
-                    </h2>
-                </div>
-
-                <button
-                    id="management-ssh-help-close-btn"
-                    type="button"
-                    class="modal-close-btn"
-                    aria-label="閉じる"
-                >
-                    ×
-                </button>
-            </header>
-
-            <div class="management-ssh-help-content">
-                <p class="management-ssh-help-lead">
-                    Netariumは <code>ssh://</code> URIを使用して、この端末に登録されているSSH対応アプリを起動します。
-                </p>
-
-                <div class="management-ssh-help-section">
-                    <h3>事前に以下を確認してください</h3>
-                    <ol class="management-ssh-help-steps">
-                        <li>
-                            <strong>SSH対応クライアントをインストールする</strong>
-                            <span class="management-ssh-help-note">例: Tera Termなど</span>
-                        </li>
-                        <li>
-                            <strong>Windows / OSで <code>ssh://</code> を処理するアプリとして登録・選択する</strong>
-                        </li>
-                        <li>
-                            <strong>Netariumの機器情報に以下を設定する</strong>
-                            <ul class="management-ssh-help-sublist">
-                                <li>IPアドレス</li>
-                                <li>管理接続方式: SSH</li>
-                                <li>管理ポート</li>
-                            </ul>
-                        </li>
-                    </ol>
-                </div>
-
-                <div class="management-ssh-help-notices">
-                    <div class="management-ssh-help-notice-box">
-                        <p>
-                            <strong>認証情報について</strong><br>
-                            ユーザー名、パスワード、秘密鍵等の認証情報はNetariumからSSHクライアントへ渡しません。
-                        </p>
-                    </div>
-
-                    <p class="management-ssh-help-browser-note">
-                        ※ ブラウザからSSHクライアントを開く際に、「外部アプリを開きますか」等の確認が表示される場合があります。
-                    </p>
-                </div>
-            </div>
-
-        </section>
-    </div>
+    <section id="management-ssh-help-popover" class="help-popover help-popover-wide"
+        role="dialog" aria-labelledby="management-ssh-help-title" hidden>
+        <header class="help-popover-header">
+            <h2 id="management-ssh-help-title">SSH接続について</h2>
+            <button type="button" class="modal-close-btn" aria-label="閉じる">×</button>
+        </header>
+        <div class="help-popover-content" tabindex="0">
+            <ol>
+                <li>SSH クライアント（例: Tera Term）をインストール。</li>
+                <li>OS の設定で、<code>ssh://</code> を開くアプリにそのクライアントを指定。</li>
+                <li>Netarium の機器情報に IP アドレス、管理接続方式「SSH」、管理ポートを設定。</li>
+            </ol>
+            <ul>
+                <li>Netarium は <code>ssh://</code> でクライアントを起動します。ブラウザが外部アプリを開く許可を求める場合があります。</li>
+                <li>ユーザー名・パスワード・秘密鍵などの認証情報は SSH クライアントに渡しません。</li>
+            </ul>
+        </div>
+    </section>

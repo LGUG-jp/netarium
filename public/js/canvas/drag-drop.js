@@ -41,6 +41,8 @@ eventBus.on('resource:reloaded', ({ kind, id }) => {
  * それ以外の空白ドラッグはパンとして処理する。
  */
 export function onCanvasPointerDown(event) {
+    if (event.target?.closest?.('.help-popover')) return;
+
     if (
         event.button !== 0 ||
         isPanning ||

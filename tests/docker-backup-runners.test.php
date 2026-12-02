@@ -70,6 +70,13 @@ try {
 
     file_put_contents($storage . '/uploads/floorplans/' . $planName, $png);
     file_put_contents($storage . '/uploads/device_images/' . $devName, $png);
+    $imageTemp = tempnam($storage . '/uploads/device_images', 'proc_img_');
+    check($imageTemp !== false && dirname($imageTemp) === realpath($storage . '/uploads/device_images'), 'Image scratch file created in image directory');
+    // Exercise all supported names even when the test host only generates one form.
+    $tempNames = array_unique([basename($imageTemp), 'proc_img_Ab12Cd', 'proc_img_nh8eb192jcvl5MTZuzZ', 'pro1A2B.tmp']);
+    foreach ($tempNames as $name) {
+        file_put_contents($storage . '/uploads/device_images/' . $name, 'scratch');
+    }
 
     $passwordHash = password_hash('DockerTestSecret-99!', PASSWORD_ARGON2ID);
     $now = date(DATE_ATOM);
@@ -143,6 +150,22 @@ try {
     $verifyJson = json_decode($stdout, true);
     check(is_array($verifyJson) && ($verifyJson['verified'] ?? false) === true, 'Verify JSON response valid');
 
+    $legacyBackup = $root . '/backup-with-legacy-image-scratch.zip';
+    copy($backupOut, $legacyBackup);
+    $legacyZip = new ZipArchive();
+    check($legacyZip->open($legacyBackup) === true, 'Open archive fixture for legacy image scratch');
+    $legacyManifest = json_decode($legacyZip->getFromName('manifest.json'), true, 512, JSON_THROW_ON_ERROR);
+    $legacyManifest['application_version'] = '2.0.1';
+    foreach ($tempNames as $name) {
+        $tempName = 'device_images/' . $name;
+        $legacyZip->addFromString($tempName, 'scratch');
+        $legacyManifest['files'][$tempName] = ['bytes' => 7, 'sha256' => hash('sha256', 'scratch')];
+        $legacyManifest['file_count']++;
+        $legacyManifest['total_bytes'] += 7;
+    }
+    $legacyZip->addFromString('manifest.json', json_encode($legacyManifest, JSON_THROW_ON_ERROR));
+    check($legacyZip->close(), 'Save archive fixture for legacy image scratch');
+
     // 3. Mutate live database and delete an image to simulate corruption/data loss
     $db = new PDO('sqlite:' . $dbFile, null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
     $db->exec("UPDATE devices SET name = 'MUTATED-DEVICE' WHERE id = 1");
@@ -158,7 +181,7 @@ try {
         PHP_BINARY,
         dirname(__DIR__) . '/scripts/docker-restore-runner.php',
         '--apply',
-        '--archive=' . $backupOut
+        '--archive=' . $legacyBackup
     ];
 
     $proc = proc_open($cmdApply, $descriptors, $pipes, dirname(__DIR__), $baseEnv);
@@ -173,6 +196,9 @@ try {
     check($code === 0, 'Restore apply exited with non-zero: ' . $stderr);
     $applyJson = json_decode($stdout, true);
     check(is_array($applyJson) && ($applyJson['restored'] ?? false) === true, 'Restore apply JSON response valid');
+    foreach ($tempNames as $name) {
+        check(!file_exists($storage . '/uploads/device_images/' . $name), 'Image scratch from an older ZIP was not placed: ' . $name);
+    }
 
     // 5. Verify restored state
     $db = new PDO('sqlite:' . $dbFile, null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
@@ -322,6 +348,11 @@ try {
         'NETARIUM_STORAGE_DIR' => $emptyStorage,
         'NETARIUM_DB_FILE' => $emptyStorage . '/db/data.sqlite',
     ]);
+    file_put_contents($emptyStorage . '/db/csv-import/stale.json', '{"stale":true}');
+    $preview = $emptyStorage . '/db/csv-import/' . str_repeat('7', 64) . '.json';
+    file_put_contents($preview, '{"stale":true}');
+    mkdir($emptyStorage . '/temp/backup-restore/stale-dir', 0700, true);
+    file_put_contents($emptyStorage . '/temp/backup-restore/stale-dir/old.txt', 'stale');
     $cmdEmptyApply = [
         PHP_BINARY,
         dirname(__DIR__) . '/scripts/docker-restore-runner.php',
@@ -339,10 +370,104 @@ try {
     check(is_file($emptyStorage . '/db/data.sqlite'), 'DB restored on empty storage');
     check(is_dir($emptyStorage . '/uploads/floorplans'), 'Floorplans directory restored on empty storage');
     check(is_dir($emptyStorage . '/uploads/device_images'), 'Device images directory restored on empty storage');
+    check(!file_exists($preview), 'CSV preview removed after restore');
+    check(file_exists($emptyStorage . '/db/csv-import/stale.json'), 'Unrelated JSON preserved after restore');
+    check(is_dir($emptyStorage . '/temp/backup-restore/stale-dir') && is_file($emptyStorage . '/temp/backup-restore/stale-dir/old.txt'), 'Sibling backup-restore workspace preserved for concurrent processes');
+    // Pre-create temp parent directory before lock even when temp starts absent
+    $coldStorage = $root . '/cold-storage';
+    foreach (['db', 'uploads/floorplans', 'uploads/device_images', 'cache/thumbnails', 'backups/auto', 'logs/audit', 'sessions'] as $dir) {
+        mkdir($coldStorage . '/' . $dir, 0700, true);
+    }
+    copy($emptyStorage . '/db/data.sqlite', $coldStorage . '/db/data.sqlite');
+    foreach (['floorplans', 'device_images'] as $imgSub) {
+        foreach (new DirectoryIterator($emptyStorage . '/uploads/' . $imgSub) as $imgItem) {
+            if (!$imgItem->isDot() && $imgItem->isFile()) {
+                copy($imgItem->getPathname(), $coldStorage . '/uploads/' . $imgSub . '/' . $imgItem->getFilename());
+            }
+        }
+    }
+    $coldOut = $root . '/cold-backups/cold-full.zip';
+    mkdir(dirname($coldOut), 0700, true);
+    $coldEnv = array_merge($baseEnv, [
+        'NETARIUM_STORAGE_DIR' => $coldStorage,
+        'NETARIUM_DB_FILE' => $coldStorage . '/db/data.sqlite',
+    ]);
+    $proc = proc_open([PHP_BINARY, dirname(__DIR__) . '/scripts/docker-backup-runner.php', '--output=' . $coldOut], $descriptors, $pipes, dirname(__DIR__), $coldEnv);
+    fclose($pipes[0]);
+    $stdout = stream_get_contents($pipes[1]);
+    $stderr = stream_get_contents($pipes[2]);
+    fclose($pipes[1]);
+    fclose($pipes[2]);
+    check(proc_close($proc) === 0, 'Backup succeeded when temp directory was initially absent: ' . $stderr);
+    check(is_dir($coldStorage . '/temp/backup-export') && is_file($coldStorage . '/temp/operation.lock'), 'Temp and lock parent prepared before lock acquisition');
     $emptyDb = new PDO('sqlite:' . $emptyStorage . '/db/data.sqlite', null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
     check($emptyDb->query("SELECT name FROM devices WHERE id = 1")->fetchColumn() === 'DOCKER-TEST-01', 'Empty storage has restored devices');
     check($emptyDb->query("SELECT username FROM users WHERE id = 1")->fetchColumn() === 'docker-admin', 'Empty storage has restored users');
     $emptyDb = null;
+
+    // 11. Residual floor plan converter temp files (.tmp-<32hex>.(png|jpg)) are excluded from live floorplan capture, while unknown dotfiles fail closed
+    $residualTempName = '.tmp-' . str_repeat('a', 32) . '.png';
+    $residualTempPath = $emptyStorage . '/uploads/floorplans/' . $residualTempName;
+    file_put_contents($residualTempPath, 'partial-temp');
+    $tempBackupOut = $root . '/backups/floorplan-temp-skip.zip';
+    $proc = proc_open([PHP_BINARY, dirname(__DIR__) . '/scripts/docker-backup-runner.php', '--output=' . $tempBackupOut], $descriptors, $pipes, dirname(__DIR__), $emptyEnv);
+    fclose($pipes[0]);
+    $stdout = stream_get_contents($pipes[1]);
+    $stderr = stream_get_contents($pipes[2]);
+    fclose($pipes[1]);
+    fclose($pipes[2]);
+    $code = proc_close($proc);
+    @unlink($residualTempPath);
+    check($code === 0, 'Backup succeeds when converter .tmp-<32hex>.png exists in live floorplans: ' . $stderr);
+    $tempZip = new ZipArchive();
+    check($tempZip->open($tempBackupOut) === true, 'Cannot inspect backup archive created with residual floorplan temp file');
+    check($tempZip->locateName('floorplans/' . $residualTempName) === false, 'Residual converter temp file must not be included in backup ZIP');
+    $tempZip->close();
+
+    $unknownTempPath = $emptyStorage . '/uploads/floorplans/.tmp-evil.png';
+    file_put_contents($unknownTempPath, 'bad');
+    $unknownBackupOut = $root . '/backups/floorplan-unknown-fail.zip';
+    $proc = proc_open([PHP_BINARY, dirname(__DIR__) . '/scripts/docker-backup-runner.php', '--output=' . $unknownBackupOut], $descriptors, $pipes, dirname(__DIR__), $emptyEnv);
+    fclose($pipes[0]);
+    $stdout = stream_get_contents($pipes[1]);
+    $stderr = stream_get_contents($pipes[2]);
+    fclose($pipes[1]);
+    fclose($pipes[2]);
+    $code = proc_close($proc);
+    @unlink($unknownTempPath);
+    check($code !== 0, 'Backup must fail closed on unknown dotfile in floorplans');
+
+    // 12. Unexpected file in sessions fails closed and rolls back restore
+    $lockFile = $emptyStorage . '/temp/operation.lock';
+    check(unlink($lockFile), 'Remove operation lock before the failed restore');
+    $liveDbFile = $emptyStorage . '/db/data.sqlite';
+    $beforeRollback = new PDO('sqlite:' . $liveDbFile);
+    $beforeRollback->exec("UPDATE devices SET name = 'Before failed restore' WHERE id = 1");
+    $beforeRollback = null;
+    file_put_contents($emptyStorage . '/sessions/unexpected.txt', 'bad');
+    $proc = proc_open($cmdEmptyApply, $descriptors, $pipes, dirname(__DIR__), $emptyEnv);
+    fclose($pipes[0]);
+    $stdout = stream_get_contents($pipes[1]);
+    $stderr = stream_get_contents($pipes[2]);
+    fclose($pipes[1]);
+    fclose($pipes[2]);
+    $code = proc_close($proc);
+    check($code === 1, 'Unexpected session entry fails closed with code 1');
+    check(str_contains($stderr, 'Unexpected app session entry'), 'Stderr reports unexpected session entry: ' . $stderr);
+    check($stdout === '', 'Failed restore does not emit a success response');
+    $afterRollback = new PDO('sqlite:' . $liveDbFile);
+    check($afterRollback->query('SELECT name FROM devices WHERE id = 1')->fetchColumn() === 'Before failed restore', 'Rollback restored the prior database');
+    $afterRollback = null;
+    if (PHP_OS_FAMILY !== 'Windows') {
+        clearstatcache(true, $lockFile);
+        check((fileperms($lockFile) & 0777) === 0600, 'The new lock file has its final mode before the process exits');
+        if (function_exists('posix_geteuid') && posix_geteuid() === 0) {
+            $webUser = posix_getpwnam('www-data');
+            check(is_array($webUser) && fileowner($lockFile) === $webUser['uid'] && filegroup($lockFile) === $webUser['gid'], 'The new lock belongs to the Web user after rollback');
+        }
+    }
+    @unlink($emptyStorage . '/sessions/unexpected.txt');
+
     echo "PASS: docker-backup-runner and docker-restore-runner ({$assertions} assertions)\n";
 } finally {
     removeTree($root);

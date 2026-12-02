@@ -15,7 +15,9 @@ import { toSaveRackSettings, toSaveRackMount, toSaveRackShelf, toSaveRackShelfDe
 import { toSaveFloorRackPlacement } from '../core/floor-rack-data.js';
 import { markSaved } from '../ui/status-bar.js';
 import { endLinkMode } from '../core/link-mode.js';
+import { getTopModalContainer } from '../core/modal-focus.js';
 import { chooseUnsavedChanges } from '../core/unsaved-changes-dialog.js';
+import { updateLengthFeedback } from '../ui/length-feedback.js';
 
 let body, status, editor, selection, onSaved;
 let busy = false, dirty = false, resolving = false, revision = 0, editorGeneration = 0;
@@ -39,7 +41,7 @@ export async function resolveHierarchyEditor() {
     try {
         const choice = await chooseUnsavedChanges('建物・フロアに未適用の入力があります。どうしますか？');
         if (generation !== editorGeneration) return false;
-        if (choice === 'save') return await applyChanges() && generation === editorGeneration && !dirty;
+        if (choice === 'save') return await applyChanges({ afterConfirmation: true }) && generation === editorGeneration && !dirty;
         if (choice !== 'discard') return false;
         dirty = false;
         renderManager();
@@ -74,7 +76,7 @@ function field(form, key, text, value, choices = null) {
     } else if (key === 'sort_order') {
         input.type = 'number'; input.min = '-999999'; input.max = '999999'; input.step = '1';
     } else {
-        input.type = 'text'; input.maxLength = 100;
+        input.type = 'text';
     }
     input.value = String(value ?? ''); input.required = key !== 'representative_view_id';
     input.addEventListener('input', () => { if (key !== 'view-search') dirty = true; });
@@ -106,7 +108,16 @@ function renderManager() {
     icon.alt = ''; icon.setAttribute('aria-hidden', 'true'); reload.appendChild(icon); reload.appendChild(node('span', '更新'));
     if (!selection) return;
     const kind = selection.kind;
-    const name = field(editor, 'name', '名称', row?.name || '');
+    const nameGroup = node('div');
+    const name = field(nameGroup, 'name', '名称', row?.name || '');
+    name.dataset.maxLength = '100';
+    const nameError = node('p', '', 'form-error');
+    nameError.id = `${name.id}-error`;
+    nameError.hidden = true;
+    nameError.setAttribute('aria-live', 'polite');
+    nameGroup.appendChild(nameError);
+    editor.appendChild(nameGroup);
+    name.addEventListener('input', () => { if (!nameError.hidden) updateLengthFeedback(name); });
     const order = field(editor, 'sort_order', '表示順（小さい順）', row?.sort_order ?? 0);
     const building = isFloor ? field(editor, 'building_id', '建物', row?.building_id ?? selection.building_id ?? appState.buildings[0]?.id,
         orderedBuildings(appState).map(item => [item.id, item.name])) : null;
@@ -144,8 +155,27 @@ function renderManager() {
         editor.appendChild(label);
     }
     const actions = node('div', '', 'view-manager-form-actions'); editor.appendChild(actions);
-    applyChanges = async () => {
-        if (editor.reportValidity && !editor.reportValidity()) return false;
+    applyChanges = async ({ afterConfirmation = false } = {}) => {
+        const form = editor;
+        const showValidation = show => {
+            if (!afterConfirmation) {
+                show();
+                return;
+            }
+            // 確認ダイアログが起点へフォーカスを戻した後、修正欄へ移す。
+            window.requestAnimationFrame(() => {
+                if (getTopModalContainer()?.contains(form) && !form.closest('[hidden], .hidden, [inert]')) show();
+            });
+        };
+        const valid = afterConfirmation ? form.checkValidity?.() : form.reportValidity?.();
+        if (valid === false) {
+            if (afterConfirmation) showValidation(() => form.reportValidity());
+            return false;
+        }
+        if (!updateLengthFeedback(name)) {
+            showValidation(() => name.focus());
+            return false;
+        }
         const payload = { operation: `${row ? 'update' : 'create'}_${kind}`, name: name.value.trim(), sort_order: Number(order.value) };
         if (row) payload.id = Number(row.id);
         if (isFloor) {
@@ -165,8 +195,8 @@ function renderManager() {
             void mutate({ operation: `delete_${kind}`, id: Number(row.id) });
         }
     }, true);
-    const save = node('button', '適用', 'btn btn-primary btn-sm');
-    save.type = 'submit'; save.title = '入力を適用し、自動保存します'; save.disabled = busy; actions.appendChild(save);
+    const save = node('button', row ? '適用' : '登録', 'btn btn-primary btn-sm');
+    save.type = 'submit'; save.disabled = busy; actions.appendChild(save);
 }
 
 function renderAttachView(floor) {

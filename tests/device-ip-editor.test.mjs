@@ -69,7 +69,9 @@ test('追加IPのエラーは該当行直下だけに表示し、未入力の新
     assert.ok(validateDeviceIps(draft), '表示を保留しても保存時の必須検証は維持する');
     const blank = entries(editor)[2];
     const ip = inputs(blank)[0];
-    ip.value = 'invalid'; await ip.dispatch('input');
+    assert.equal(ip.maxLength > 0, false);
+    ip.value = '255.255.255.2556'; await ip.dispatch('input');
+    assert.equal(draft.additional_ips[2].ip, '255.255.255.2556');
     assert.deepEqual(visibleErrors(editor), [blank.children[1]]);
     assert.equal(blank.children[0].className, 'device-ip-row');
     assert.equal(ip.getAttribute('aria-describedby'), blank.children[1].id);

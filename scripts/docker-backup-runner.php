@@ -12,7 +12,7 @@ umask(0077);
 define('NETARIUM_FULL_BACKUP_HELPER_NO_LOOP', true);
 require_once __DIR__ . '/full-backup-helper.php';
 
-function copyDirectoryFiles(string $sourceDir, string $targetDir): void
+function copyDirectoryFiles(string $sourceDir, string $targetDir, bool $ignoreFloorPlanTempFiles = false): void
 {
     if (!is_dir($targetDir) && !mkdir($targetDir, 0700, true) && !is_dir($targetDir)) {
         throw new RuntimeException("Cannot create directory: {$targetDir}");
@@ -25,7 +25,12 @@ function copyDirectoryFiles(string $sourceDir, string $targetDir): void
             continue;
         }
         $name = $item->getFilename();
-        fullSafeName(basename($targetDir) . '/' . $name);
+        if ($ignoreFloorPlanTempFiles && preg_match('/\A\.tmp-[0-9a-f]{32}\.(?:png|jpg)\z/', $name) === 1) {
+            continue;
+        }
+        $logicalName = basename($targetDir) . '/' . $name;
+        if (fullIsDeviceImageTemp($logicalName)) { continue; }
+        fullSafeName($logicalName);
         if (!copy($item->getPathname(), $targetDir . '/' . $name)) {
             throw new RuntimeException("Cannot copy file: {$name}");
         }
@@ -95,7 +100,23 @@ $config = \Netarium\Core\Config::create();
 $gate = new \Netarium\Core\OperationGate((string)$config['operation_lock_file']);
 
 $token = bin2hex(random_bytes(16));
-$workRoot = ((string)$config['storage_dir']) . '/temp/backup-export/' . $token;
+$tempBaseDir = ((string)$config['storage_dir']) . '/temp';
+$exportBaseDir = $tempBaseDir . '/backup-export';
+$lockParentDir = dirname((string)$config['operation_lock_file']);
+foreach (array_unique([$tempBaseDir, $exportBaseDir, $lockParentDir]) as $dir) {
+    if (is_link($dir)) {
+        throw new RuntimeException('Symlink backup parent directory is not allowed');
+    }
+    if (!is_dir($dir)) {
+        if (!mkdir($dir, 0700, true) && !is_dir($dir)) {
+            throw new RuntimeException('Cannot create backup parent directory');
+        }
+        @chown($dir, 'www-data');
+        @chgrp($dir, 'www-data');
+        @chmod($dir, 0700);
+    }
+}
+$workRoot = $exportBaseDir . '/' . $token;
 $stage = $workRoot . '/stage';
 
 $gate->acquireExclusive();
@@ -116,7 +137,7 @@ try {
     $db->exec('VACUUM INTO ' . $db->quote($stage . '/db/data.sqlite'));
     $db = null;
 
-    copyDirectoryFiles((string)$config['floor_plan_directory'], $stage . '/floorplans');
+    copyDirectoryFiles((string)$config['floor_plan_directory'], $stage . '/floorplans', true);
     copyDirectoryFiles((string)$config['device_image_directory'], $stage . '/device_images');
 
     // Validate and prepare staging snapshot

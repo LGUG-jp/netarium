@@ -37,46 +37,42 @@ try {
 }
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    try {
-        AuditLog::begin($config, 'auth.login', null, $db);
-    } catch (ApiException $e) {
-        http_response_code($e->getHttpStatus());
-        $error = '現在、ログイン機能を利用できません。管理者へお問い合わせください';
-    } catch (Throwable $e) {
-        http_response_code(500);
-        $error = '現在、ログイン機能を利用できません。管理者へお問い合わせください';
-    }
+    $username = trim((string)($_POST['username'] ?? ''));
+    $usernameValid = validateUsername($username) === null;
+    $receivedToken = (string)($_POST['csrf_token'] ?? '');
+    $csrfValid = $receivedToken !== '' && hash_equals(getCsrfToken(), $receivedToken);
 
-    if ($error === '') {
+    if (!$csrfValid) {
+        recordAccessDenial('invalid_csrf');
+        $error = '画面の有効期限が切れました。再読み込みしてください';
+    } else {
         try {
-        $username = trim((string)($_POST['username'] ?? ''));
-        $usernameValid = validateUsername($username) === null;
-        $receivedToken = (string)($_POST['csrf_token'] ?? '');
-        $csrfValid = $receivedToken !== '' && hash_equals(getCsrfToken(), $receivedToken);
-        $lockRemaining = $usernameValid && $csrfValid
-            ? reserveLoginAttempt($db, $username)
-            : 0;
+            $lockRemaining = $usernameValid
+                ? reserveLoginAttempt($db, $username)
+                : 0;
 
-        if ($lockRemaining > 0) {
-            AuditLog::finish('failure', [
-                'subject_username' => $username,
-            ], 429, ['rate_limited']);
+            if ($lockRemaining > 0) {
+                AuditLog::recordSecurityEvent($config, 'rate_limited', null, $username);
 
-            $error = 'ログインが一時的に制限されています。'
-                . $lockRemaining
-                . '秒後に再試行してください';
-        } else {
-
-            if (!$csrfValid) {
-                AuditLog::finish('failure', [
-                    'subject_username' => $username,
-                ], 403, ['csrf_invalid']);
-
-                $error = '画面の有効期限が切れました。再読み込みしてください';
-            } elseif (!$usernameValid) {
-                AuditLog::finish('failure', [], 401, ['auth_failed']);
-                $error = 'ユーザー名またはパスワードが正しくありません';
+                $error = 'ログインが一時的に制限されています。'
+                    . $lockRemaining
+                    . '秒後に再試行してください';
             } else {
+                try {
+                    AuditLog::begin($config, 'auth.login', null, $db);
+                } catch (ApiException $e) {
+                    http_response_code($e->getHttpStatus());
+                    $error = '現在、ログイン機能を利用できません。管理者へお問い合わせください';
+                } catch (Throwable $e) {
+                    http_response_code(500);
+                    $error = '現在、ログイン機能を利用できません。管理者へお問い合わせください';
+                }
+
+                if ($error === '') {
+                if (!$usernameValid) {
+                    AuditLog::finish('failure', [], 401, ['auth_failed']);
+                    $error = 'ユーザー名またはパスワードが正しくありません';
+                } else {
             $password = (string)($_POST['password'] ?? '');
 
             $stmt = $db->prepare("
@@ -202,10 +198,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
             }
         }
-    }
+        }
+        }
         } catch (Throwable $e) {
             $status = $e instanceof ApiException ? $e->getHttpStatus()
                 : ($e instanceof PDOException && \Netarium\Core\Database::isBusy($e) ? 503 : 500);
+            if (AuditLog::id() === null) {
+                try {
+                    AuditLog::begin($config, 'auth.login', null, null);
+                } catch (Throwable) {
+                }
+            }
             if (AuditLog::id() !== null && !AuditLog::isFinished()) {
                 AuditLog::finish('failure', [], $status);
             }
@@ -217,7 +220,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             http_response_code($status);
             $error = '現在、ログイン機能を利用できません。管理者へお問い合わせください';
         }
-}
+    }
 }
 // A revoked authenticated session can be destroyed during refreshAuthenticatedUser().
 // Prepare the anonymous session and CSRF token before writing any HTML.

@@ -1,8 +1,8 @@
 [CmdletBinding()]
 param(
     [string]$InstallRoot,
-    [string]$SiteName,
-    [string]$ApplicationPoolName,
+    [ValidatePattern('\A(?:|(?!\.{1,2}\z)[A-Za-z0-9._ -]{1,64})\z')][string]$SiteName,
+    [ValidatePattern('\A(?:|(?!\.{1,2}\z)[A-Za-z0-9._ -]{1,64})\z')][string]$ApplicationPoolName,
     [string]$PhpCgiPath,
     [Alias('BaseUrl')][string]$VerificationUrl,
     [int]$MinimumPhpMemoryLimitMiB,
@@ -15,7 +15,8 @@ param(
     [Alias('HostHeader')][string]$HostName = '',
     [string]$CertificateThumbprint,
     [string]$RollbackRoot,
-    [switch]$NonInteractive
+    [switch]$NonInteractive,
+    [switch]$PlanOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -136,8 +137,8 @@ function Assert-NetariumPhpRuntime {
         throw 'PHP CGI version could not be parsed.'
     }
     $phpVersion = [version]$Matches[1]
-    if ($phpVersion -lt [version]'8.5.5') {
-        throw "PHP 8.5.5 or newer is required; found $phpVersion."
+    if ($phpVersion -lt [version]'8.5.13') {
+        throw "PHP 8.5.13 or newer is required; found $phpVersion."
     }
 
     $modules = @(& $CgiPath -m 2>&1 | ForEach-Object { $_.ToString().Trim().ToLowerInvariant() })
@@ -151,8 +152,8 @@ function Assert-NetariumPhpRuntime {
     }
 
     $sqliteVersion = Get-NetariumSQLiteVersion -CgiPath $CgiPath
-    if ($sqliteVersion -lt [version]'3.51.3') {
-        throw "SQLite 3.51.3 or newer is required; found $sqliteVersion."
+    if ($sqliteVersion -lt [version]'3.54.1') {
+        throw "SQLite 3.54.1 or newer is required; found $sqliteVersion."
     }
     $passwordRuntime = Assert-NetariumArgon2Runtime -PhpPath $CgiPath -Cgi
 
@@ -197,6 +198,20 @@ function Assert-NetariumPhpRuntime {
         throw 'PHP error_log must name a file in an existing directory. Prepare the log directory and application-pool write permissions before setup.'
     }
 
+    $disabledIniValues = @('', '0', 'off', 'false', 'no')
+    $exposePhpValue = Get-NetariumPhpIniValue -Info $info -Name 'expose_php'
+    if ($exposePhpValue.Trim().ToLowerInvariant() -notin $disabledIniValues) {
+        throw "PHP expose_php must be disabled (Off) in php.ini; found $exposePhpValue."
+    }
+    $displayErrorsValue = Get-NetariumPhpIniValue -Info $info -Name 'display_errors'
+    if ($displayErrorsValue.Trim().ToLowerInvariant() -notin $disabledIniValues) {
+        throw "PHP display_errors must be disabled (Off) in php.ini; found $displayErrorsValue."
+    }
+    $sessionUploadProgressValue = Get-NetariumPhpIniValue -Info $info -Name 'session.upload_progress.enabled'
+    if ($sessionUploadProgressValue.Trim().ToLowerInvariant() -notin $disabledIniValues) {
+        throw "PHP session.upload_progress.enabled must be disabled (0/Off) in php.ini; found $sessionUploadProgressValue."
+    }
+
     return [pscustomobject]@{
         PhpVersion = $phpVersion.ToString()
         SQLiteVersion = $sqliteVersion.ToString()
@@ -208,6 +223,9 @@ function Assert-NetariumPhpRuntime {
         MemoryLimit = $memoryValue
         MaxExecutionTime = $executionSeconds
         ErrorLog = $errorLogValue
+        ExposePhp = $exposePhpValue
+        DisplayErrors = $displayErrorsValue
+        SessionUploadProgressEnabled = $sessionUploadProgressValue
     }
 }
 
@@ -436,8 +454,6 @@ function Ensure-NetariumAppPool {
         Set-ItemProperty -LiteralPath $poolPath -Name managedRuntimeVersion -Value '' -ErrorAction Stop
         Set-ItemProperty -LiteralPath $poolPath -Name processModel.identityType -Value ApplicationPoolIdentity -ErrorAction Stop
         $created = $true
-    } else {
-        Assert-NetariumAppPoolIdentityIsolation -ApplicationPoolName $ApplicationPoolName
     }
 
     foreach ($site in @(Get-Website)) {
@@ -876,6 +892,146 @@ function Assert-NetariumFreshProbe {
 
 
 
+function Select-NetariumSetupSite {
+    param([object[]]$Sites)
+    if (-not $Sites.Count) { throw 'No existing IIS sites were found.' }
+    for ($i = 0; $i -lt $Sites.Count; $i++) {
+        Write-Host ('[{0}] {1} - {2}' -f ($i + 1), $Sites[$i].Name, $Sites[$i].PhysicalPath)
+    }
+    $choice = Read-NetariumPrompt 'Existing IIS site number (Enter to cancel)'
+    if (-not $choice) { return }
+    $index = 0
+    if (-not [int]::TryParse($choice, [ref]$index) -or $index -lt 1 -or $index -gt $Sites.Count) {
+        throw 'Choose an existing IIS site by its displayed number.'
+    }
+    return $Sites[$index - 1]
+}
+
+function Assert-NetariumNewSetupBinding {
+    param([object[]]$Sites, [int]$Port, [string]$HostName, [string]$Protocol)
+    foreach ($site in $Sites) {
+        foreach ($entry in $site.Bindings.Collection) {
+            $binding = ConvertFrom-NetariumIisBinding $entry
+            # New-Website creates an HTTP binding first, including for HTTPS setup.
+            if ($binding -and $binding.Protocol -in @('http', $Protocol) -and $binding.Port -eq $Port -and
+                ((-not $HostName -and -not $binding.HostName) -or ($binding.HostName -and $HostName -like $binding.HostName))) {
+                throw "The requested binding overlaps IIS site '$($site.Name)'. Choose a different port or host name."
+            }
+            if (-not $HostName -and $binding -and $binding.Protocol -eq 'http' -and $binding.Port -eq $Port -and
+                $binding.HostName -and '127.0.0.1' -like $binding.HostName -and
+                (Test-NetariumBindingAddress $binding ([Net.IPAddress]::Loopback))) {
+                throw "The default verification URL overlaps IIS site '$($site.Name)'. Choose a different port or host name."
+            }
+        }
+    }
+}
+
+function Assert-NetariumSetupPaths {
+    param([object[]]$Sites, [string]$Root, [string]$Name, [string]$RollbackRoot)
+    foreach ($site in $Sites) {
+        $paths = @($site.PhysicalPath) + @(Get-NetariumIisChildPhysicalPaths $site.Name @(Get-WebApplication -Site $site.Name -ErrorAction Stop))
+        for ($i = 0; $i -lt $paths.Count; $i++) {
+            $path = $paths[$i]
+            $physical = [Environment]::ExpandEnvironmentVariables([string]$path)
+            if ($physical -notmatch '\A(?:[A-Za-z]:[\\/]|\\\\)') { continue }
+            if (Test-NetariumPathOverlap $physical $RollbackRoot) {
+                throw "IIS site '$($site.Name)' overlaps the rollback directory."
+            }
+            # Only the target site's root may match; setup validates its public path separately.
+            if (($i -ne 0 -or $site.Name -ine $Name) -and (Test-NetariumPathOverlap $physical $Root)) {
+                throw "IIS site '$($site.Name)' overlaps the target installation path."
+            }
+        }
+    }
+}
+
+$guided = @($PSBoundParameters.Keys | Where-Object { $_ -notin @('PlanOnly', 'NonInteractive', 'Verbose', 'Debug') }).Count -eq 0
+$adoptedSite = $null
+$explicitSetup = @($PSBoundParameters.Keys)
+$enteredSetup = @{}
+if ($guided) {
+    if ($NonInteractive -and -not $PlanOnly) { throw 'Non-interactive setup requires explicit installation and binding settings.' }
+    Assert-Administrator
+    Assert-WebAdministration
+    foreach ($serviceName in @('WAS', 'W3SVC')) {
+        $service = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
+        if (-not $service -or $service.Status -ne 'Running') { throw "Start IIS service '$serviceName' before continuing." }
+    }
+    . (Join-Path $PSScriptRoot 'deployment-context.ps1')
+    $sites = @(Get-Website -ErrorAction Stop)
+    $phpDefault = 'C:\php\php-cgi.exe'
+    if (-not (Test-Path -LiteralPath $phpDefault -PathType Leaf)) {
+        $phpCommand = Get-Command php-cgi.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($phpCommand) { $phpDefault = $phpCommand.Source }
+    }
+    $settings = [ordered]@{
+        InstallRoot = $script:NetariumIisDefaults.InstallRoot; SiteName = $script:NetariumIisDefaults.SiteName
+        ApplicationPoolName = ''; PhpCgiPath = $phpDefault; Protocol = 'http'; Port = ''; HostName = ''
+        MinimumPhpMemoryLimitMiB = 512; MinimumPhpMaxExecutionTimeSeconds = 300
+        FastCgiActivityTimeoutSeconds = 300; FastCgiRequestTimeoutSeconds = 300
+    }
+    $keys = @($settings.Keys)
+    do {
+        Write-Host 'Recommended setup settings (blank pool follows site name; blank port uses the protocol default):'
+        for ($i = 0; $i -lt $keys.Count; $i++) { Write-Host ('[{0}] {1}: {2}' -f ($i + 1), $keys[$i], $settings[$keys[$i]]) }
+        if ($settings.Protocol -eq 'http') { Write-Host 'HTTP is for isolated or access-restricted networks only. Choose HTTPS for other deployments.' }
+        if ($NonInteractive) { break }
+        $choice = Read-NetariumPrompt '[Y] Accept settings  [E] Use an existing IIS site  [0] Cancel  [number] Change one setting'
+        if (-not $choice -or $choice -eq '0') { Write-NetariumOperationResult 'Setup' 'cancelled'; return }
+        if ($choice -ieq 'y') { break }
+        if ($choice -ieq 'e') {
+            $adoptedSite = Select-NetariumSetupSite $sites
+            if (-not $adoptedSite) { Write-NetariumOperationResult 'Setup' 'cancelled'; return }
+            $adoptedSiteId = [string]$adoptedSite.Id
+            $settings.SiteName = [string]$adoptedSite.Name
+            $settings.ApplicationPoolName = [string]$adoptedSite.ApplicationPool
+            if ($settings.SiteName -notmatch '\A[A-Za-z0-9._ -]{1,64}\z' -or $settings.ApplicationPoolName -notmatch '\A[A-Za-z0-9._ -]{1,64}\z') {
+                throw 'Unsupported IIS site or application pool name.'
+            }
+            $physical = ConvertFrom-NetariumIisPath ([string]$adoptedSite.PhysicalPath)
+            if (-not $physical -or (Split-Path -Leaf $physical) -ine 'public') { throw 'The existing IIS site must point to a local InstallRoot/public.' }
+            $settings.InstallRoot = Split-Path -Parent $physical
+            if ($settings.InstallRoot -notmatch '\A[A-Za-z]:[\\/].') { throw 'The existing setup root must not be the drive root.' }
+            $php = Get-NetariumDeploymentPhp -SiteName $settings.SiteName
+            $settings.PhpCgiPath = $php.PhpCgiPath
+            $settings.FastCgiActivityTimeoutSeconds = $php.ActivityTimeout
+            $settings.FastCgiRequestTimeoutSeconds = $php.RequestTimeout
+            $settings.Protocol = 'existing'
+            $settings.Port = ''; $settings.HostName = ''
+            $VerificationUrl = (Resolve-NetariumDeploymentUrls $adoptedSite $sites).VerificationUrl
+            break
+        }
+        $index = 0
+        if ([int]::TryParse($choice, [ref]$index) -and $index -ge 1 -and $index -le $keys.Count) {
+            $key = $keys[$index - 1]
+            $settings[$key] = Read-NetariumPrompt "New value for $key"
+            if ($settings[$key]) { $enteredSetup[$key] = 'selected' }
+            else { $enteredSetup.Remove($key) }
+        }
+    } while ($true)
+    foreach ($key in $keys) {
+        $value = $settings[$key]
+        if ($key -in @('Port', 'MinimumPhpMemoryLimitMiB', 'MinimumPhpMaxExecutionTimeSeconds',
+            'FastCgiActivityTimeoutSeconds', 'FastCgiRequestTimeoutSeconds')) {
+            if ($key -eq 'Port' -and -not $value) { continue }
+            $number = 0
+            if (-not [int]::TryParse([string]$value, [ref]$number) -or $number -lt 1 -or ($key -eq 'Port' -and $number -gt 65535)) {
+                throw "Invalid setup value for $key."
+            }
+            $value = $number
+        }
+        Set-Variable -Name $key -Value $value
+        $PSBoundParameters[$key] = $value
+    }
+    if (-not $settings.Port) { [void]$PSBoundParameters.Remove('Port') }
+    if (-not $ApplicationPoolName) { $ApplicationPoolName = $SiteName }
+    if (-not $InstallRoot -or -not $SiteName -or -not $PhpCgiPath) { throw 'InstallRoot, SiteName and PhpCgiPath cannot be empty.' }
+    if ($Protocol -notin @('http', 'https') -and -not $adoptedSite) { throw 'Choose http or https, or use the existing IIS site option.' }
+    if (-not $adoptedSite -and @($sites | Where-Object { $_.Name -ieq $SiteName }).Count) {
+        throw "IIS site '$SiteName' already exists. Select the existing site or choose a different name."
+    }
+}
+
 $projectRoot = Split-Path -Parent $PSScriptRoot
 if (-not $SourcePath) {
     $SourcePath = $projectRoot
@@ -902,7 +1058,9 @@ if ($Protocol -ne 'existing') {
         $Port = if ($Protocol -eq 'https') { 443 } else { 80 }
     }
     if (-not $HostName) {
-        $HostName = Read-NetariumDeploymentParameter -Name HostName -Description 'Service FQDN for the IIS binding' -NonInteractive:$NonInteractive
+        if (-not $guided -or $Protocol -eq 'https') {
+            $HostName = Read-NetariumDeploymentParameter -Name HostName -Description 'Service FQDN for the IIS binding' -NonInteractive:$NonInteractive
+        }
     }
     if ($HostName -and ($HostName -notmatch '\A[a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?\z' -or $HostName.Contains('..'))) {
         throw 'HostName must be a DNS host name without scheme, port or path.'
@@ -939,7 +1097,8 @@ if (-not $PSBoundParameters.ContainsKey('FastCgiRequestTimeoutSeconds')) {
     $FastCgiRequestTimeoutSeconds = Read-NetariumDeploymentParameter -Name FastCgiRequestTimeoutSeconds -Description 'FastCGI request timeout in seconds' -Default '300' -NonInteractive:$NonInteractive
 }
 Write-Host "Release root: $SourcePath"
-Write-Host "Target: $InstallRoot; site: $SiteName; pool: $ApplicationPoolName; PHP CGI: $PhpCgiPath; binding: $Protocol/$HostName/$Port"
+Write-NetariumOperationTarget 'Setup' $SiteName $ApplicationPoolName $InstallRoot
+Write-Host "PHP CGI: $PhpCgiPath; binding: $Protocol/$HostName/$Port"
 
 if (-not $RollbackRoot) {
     $RollbackRoot = (ConvertTo-NetariumAbsolutePath -Path $InstallRoot) + '-rollback'
@@ -951,14 +1110,32 @@ $publicPath = Join-Path $installRootPath 'public'
 $stagingPath = $installRootPath + '.staging-' + [Guid]::NewGuid().ToString('N')
 $release = $null
 $snapshotPath = $null
+$setupLock = $null
 
 try {
     Assert-Administrator
     Assert-WebAdministration
+    $liveSites = @(Get-Website -ErrorAction Stop)
+    Assert-NetariumSetupPaths $liveSites $installRootPath $SiteName $RollbackRoot
+    if ($guided -and -not $adoptedSite) { Assert-NetariumNewSetupBinding $liveSites $Port $HostName $Protocol }
+    $siteIdsBefore = @($liveSites | Where-Object { $_.Name -ieq $SiteName } | ForEach-Object { [string]$_.Id })
+    if ($adoptedSite -and ($siteIdsBefore.Count -ne 1 -or $siteIdsBefore[0] -cne $adoptedSiteId)) {
+        throw 'The selected IIS site changed before setup; select the site again.'
+    }
     Assert-SafeDeploymentPaths -SourcePath $SourcePath -InstallRoot $installRootPath -RollbackRoot $RollbackRoot | Out-Null
     $release = Assert-ReleaseLayout -SourcePath $SourcePath
-    $phpInfo = Assert-NetariumPhpRuntime -CgiPath $PhpCgiPath -MinimumMemoryMiB $MinimumPhpMemoryLimitMiB -MinimumExecutionSeconds $MinimumPhpMaxExecutionTimeSeconds
+    Assert-NetariumNoReparsePoint -Path $release.Root -Recurse
+    Assert-NetariumNoReparsePoint -Path $installRootPath
+    if (-not (Test-Path -LiteralPath $PhpCgiPath -PathType Leaf)) { throw "PHP CGI executable does not exist: $PhpCgiPath" }
     $iisBefore = Get-IisState -SiteName $SiteName -ApplicationPoolName $ApplicationPoolName -PhpCgiPath $PhpCgiPath
+    if ($guided -and -not $adoptedSite -and ($iisBefore.SiteExists -or $iisBefore.AppPoolExists)) {
+        throw 'New setup requires an unused IIS site and application pool name.'
+    }
+    if ($adoptedSite) {
+        Assert-NetariumMaintenanceRecoveryTarget -InstallRoot $installRootPath -Maintenance @{
+            SiteName = $SiteName; ApplicationPoolName = $ApplicationPoolName
+        }
+    }
     Assert-NetariumIisConfigurationPreflight -SiteName $SiteName -SiteExists ([bool]$iisBefore.SiteExists) -SiteLocationExists ([bool]$iisBefore.SiteLocationExists)
     if ($Protocol -eq 'existing' -and -not $iisBefore.SiteExists) {
         throw "Existing binding mode requires an existing IIS site: $SiteName"
@@ -966,7 +1143,8 @@ try {
     if ($Protocol -eq 'https') {
         $CertificateThumbprint = Assert-NetariumCertificate -Thumbprint $CertificateThumbprint -HostName $HostName
     }
-    $VerificationUrl = Resolve-NetariumVerificationUrl -VerificationUrl $VerificationUrl -Protocol $Protocol -Port $Port -HostName $HostName -SiteName $SiteName
+    $verificationHost = if ($guided -and $Protocol -eq 'http' -and -not $HostName) { '127.0.0.1' } else { $HostName }
+    $VerificationUrl = Resolve-NetariumVerificationUrl -VerificationUrl $VerificationUrl -Protocol $Protocol -Port $Port -HostName $verificationHost -SiteName $SiteName
     Write-Host "Verification URL: $VerificationUrl"
 
     $existingEnvironment = Get-NetariumEnvironmentMap -IisState $iisBefore
@@ -978,19 +1156,92 @@ try {
     if ($iisBefore.SiteExists -and [System.IO.Path]::GetFullPath($targetSiteRoot).TrimEnd('\') -ine $expectedPublic) {
         throw 'Existing site physical path must match InstallRoot/public.'
     }
+    if ($iisBefore.SiteExists -and $iisBefore.Site.ApplicationPool -ine $ApplicationPoolName) {
+        throw 'Existing IIS site uses a different application pool.'
+    }
     if ($existingEnvironment.ContainsKey('NETARIUM_STORAGE_DIR') -or $existingEnvironment.ContainsKey('NETARIUM_DB_FILE')) {
         throw 'Existing IIS storage overrides are not supported by setup-iis.ps1.'
     }
 
-    if (
+    $alreadyInstalled = (
         $existingTarget -and
         $existingConfig -and
         $iisBefore.SiteExists -and
         [System.IO.Path]::GetFullPath($targetSiteRoot).TrimEnd('\') -ieq $expectedPublic
-    ) {
+    )
+    if ($alreadyInstalled -or $adoptedSite) {
         Assert-NetariumBindingMatches -SiteName $SiteName -Protocol $Protocol -Port $Port -HostName $HostName -CertificateThumbprint $CertificateThumbprint
+    }
+    Write-Host "Rollback root: $RollbackRoot; PHP memory: $MinimumPhpMemoryLimitMiB MiB; PHP execution: $MinimumPhpMaxExecutionTimeSeconds s; FastCGI activity/request: $FastCgiActivityTimeoutSeconds/$FastCgiRequestTimeoutSeconds s"
+    $siteState = if ($iisBefore.SiteExists) { $iisBefore.Site.State }
+    $poolState = if ($iisBefore.AppPoolExists) { $iisBefore.AppPool.State }
+    Write-NetariumIisStopScope $siteState $poolState
+    $siteSource = if ($adoptedSite) { 'detected' } elseif ($guided) { 'default' } else { 'prompt' }
+    $verificationSource = if ($Protocol -eq 'existing') { 'detected' } else { 'default' }
+    $sources = [ordered]@{
+        SourcePath = 'default'; InstallRoot = $siteSource; SiteName = $siteSource; ApplicationPoolName = $siteSource
+        PhpCgiPath = $siteSource; Protocol = $siteSource; VerificationUrl = $verificationSource; RollbackRoot = 'default'
+        MinimumPhpMemoryLimitMiB = 'default'; MinimumPhpMaxExecutionTimeSeconds = 'default'
+        FastCgiActivityTimeoutSeconds = $siteSource; FastCgiRequestTimeoutSeconds = $siteSource
+    }
+    if ($Protocol -ne 'existing') { $sources['Port'] = 'default'; $sources['HostName'] = $(if ($HostName) { 'prompt' } else { 'default' }) }
+    if ($Protocol -eq 'https') { $sources['CertificateThumbprint'] = 'prompt' }
+    foreach ($key in $enteredSetup.Keys) {
+        if ($sources.Contains($key) -and (-not $adoptedSite -or $key -like 'MinimumPhp*')) { $sources[$key] = $enteredSetup[$key] }
+    }
+    Write-NetariumParameterSources -Fields $sources -Explicit $explicitSetup
+    if ($PlanOnly) {
+        if ($iisBefore.AppPoolExists) { Assert-NetariumAppPoolIdentityIsolation -ApplicationPoolName $ApplicationPoolName }
+        if (-not $alreadyInstalled) { Assert-NetariumFreshDestination -DestinationRoot $installRootPath }
+        Write-NetariumOperationResult 'Setup' 'previewed'
+        return
+    }
+    if ($adoptedSite -and (Read-NetariumPrompt 'Proceed with setup using this existing IIS site? [y/N]') -ine 'y') {
+        Write-NetariumOperationResult 'Setup' 'cancelled'
+        return
+    }
+    $setupLock = Enter-NetariumMaintenanceLock $installRootPath
+    $liveSites = @(Get-Website -ErrorAction Stop)
+    $currentIds = @($liveSites | Where-Object { $_.Name -ieq $SiteName } | ForEach-Object { [string]$_.Id })
+    $currentIis = Get-IisState -SiteName $SiteName -ApplicationPoolName $ApplicationPoolName -PhpCgiPath $PhpCgiPath
+    if (($currentIds -join ',') -cne ($siteIdsBefore -join ',') -or
+        ($currentIis | ConvertTo-Json -Depth 20 -Compress) -cne ($iisBefore | ConvertTo-Json -Depth 20 -Compress) -or
+        $existingConfig -ne (Test-Path -LiteralPath (Join-Path $installRootPath 'config/app.php') -PathType Leaf)) {
+        throw 'The installation or IIS configuration changed after confirmation; rerun setup.'
+    }
+    Assert-NetariumSetupPaths $liveSites $installRootPath $SiteName $RollbackRoot
+    if ($guided -and -not $adoptedSite) { Assert-NetariumNewSetupBinding $liveSites $Port $HostName $Protocol }
+    if ($currentIis.SiteExists) {
+        Assert-NetariumMaintenanceRecoveryTarget -InstallRoot $installRootPath -Maintenance @{
+            SiteName = $SiteName; ApplicationPoolName = $ApplicationPoolName
+        }
+    } elseif ($currentIis.AppPoolExists) {
+        foreach ($site in $liveSites) {
+            if ($site.ApplicationPool -ieq $ApplicationPoolName -or
+                @(Get-WebApplication -Site $site.Name -ErrorAction Stop | Where-Object { $_.ApplicationPool -ieq $ApplicationPoolName }).Count) {
+                throw 'The requested application pool is already in use by another IIS site or application.'
+            }
+        }
+    }
+    if ($currentIis.AppPoolExists) {
+        Assert-NetariumAppPoolIdentityIsolation -ApplicationPoolName $ApplicationPoolName
+    }
+    if ($adoptedSite) {
+        $currentSite = @($liveSites | Where-Object { $_.Name -ieq $SiteName })[0]
+        $currentPhp = Get-NetariumDeploymentPhp -SiteName $SiteName -PhpCgiPath $PhpCgiPath
+        if ($currentPhp.ActivityTimeout -ne $FastCgiActivityTimeoutSeconds -or $currentPhp.RequestTimeout -ne $FastCgiRequestTimeoutSeconds -or
+            (Resolve-NetariumDeploymentUrls $currentSite $liveSites).VerificationUrl -ne $VerificationUrl) {
+            throw 'The IIS PHP or verification settings changed after discovery; rerun setup.'
+        }
+    }
+    foreach ($path in @($installRootPath, $publicPath, $RollbackRoot, (Join-Path $installRootPath 'config/app.php'))) {
+        Assert-NetariumNoReparsePoint -Path $path
+    }
+    $iisBefore = $currentIis
+    $phpInfo = Assert-NetariumPhpRuntime -CgiPath $PhpCgiPath -MinimumMemoryMiB $MinimumPhpMemoryLimitMiB -MinimumExecutionSeconds $MinimumPhpMaxExecutionTimeSeconds
+    if ($alreadyInstalled) {
         Assert-NetariumExistingConfiguration -InstallRoot $installRootPath -SiteName $SiteName -ApplicationPoolName $ApplicationPoolName -PhpCgiPath $PhpCgiPath -StorageDir $storagePath -BaseUrl $VerificationUrl -ActivityTimeout $FastCgiActivityTimeoutSeconds -RequestTimeout $FastCgiRequestTimeoutSeconds
-        Write-Host 'Netarium setup is complete; existing data and config were preserved.' -ForegroundColor Green
+        Write-NetariumOperationResult 'Setup' 'completed' 'Existing data and config were preserved.'
         exit 0
     }
     Assert-NetariumFreshDestination -DestinationRoot $installRootPath
@@ -1034,9 +1285,10 @@ try {
     Start-Sleep -Seconds 1
     Assert-NetariumFreshProbe -BaseUrl $VerificationUrl
     Remove-Item -LiteralPath $stagingPath -Recurse -Force -ErrorAction Stop
-    Write-Host "Fresh Netarium setup completed. Rollback snapshot: $snapshotPath" -ForegroundColor Green
+    Write-NetariumOperationResult 'Setup' 'completed' "Rollback snapshot: $snapshotPath"
     exit 0
 } catch {
+    Write-NetariumOperationResult 'Setup' 'failed'
     $failure = $_
     $rollbackFailure = $null
     if ($snapshotPath) {
@@ -1060,4 +1312,6 @@ try {
         Write-Error "Setup preflight failed: $($failure.Exception.Message)"
     }
     exit 1
+} finally {
+    if ($setupLock) { $setupLock.Stream.Dispose() }
 }

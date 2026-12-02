@@ -173,47 +173,6 @@
 
 
 
-.placement-manager-dialog.link-route-help-dialog {
-    width: min(28rem, 100%);
-    height: auto;
-    max-height: calc(100dvh - 2 * var(--modal-edge-space));
-    border-radius: var(--radius-md);
-    color: var(--text-main);
-    background: var(--bg-panel-solid);
-    border-color: var(--border-light);
-}
-
-.link-route-help-dialog .placement-manager-header,
-.link-route-help-dialog .placement-manager-footer {
-    border-color: var(--border-light);
-}
-
-.link-route-help-dialog .btn-primary {
-    color: var(--text-invert);
-    background: var(--primary);
-}
-
-.link-route-help-content {
-    min-height: 0;
-    overflow-y: auto;
-    padding: var(--space-3);
-    font-size: 0.875rem;
-    line-height: 1.6;
-}
-
-.link-route-help-content p {
-    margin: 0 0 var(--space-3);
-}
-
-.link-route-help-content ul {
-    margin: 0;
-    padding-left: 1.25rem;
-}
-
-.link-route-help-content li + li {
-    margin-top: var(--space-2);
-}
-
 .canvas-note-toolbar-field,
 .canvas-note-toolbar-actions {
     display: flex;

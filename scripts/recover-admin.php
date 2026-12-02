@@ -69,13 +69,24 @@ if ($usernameError !== null) {
 $passwordFile = (string)($options['password-file'] ?? '');
 
 if ($passwordFile !== '') {
-    if (!is_readable($passwordFile)) {
+    if (is_link($passwordFile) || !is_file($passwordFile) || !is_readable($passwordFile)) {
         fwrite(STDERR, "パスワードファイルを読み込めません: {$passwordFile}\n");
         exit(1);
     }
 
+    $fileSize = @filesize($passwordFile);
+    if ($fileSize === false || $fileSize > 65536) {
+        fwrite(STDERR, "パスワードファイルのサイズが大きすぎます（上限 64 KiB）。\n");
+        exit(1);
+    }
+
     // ファイルはUTF-8のパスワードそのもの。空白や改行も秘密の一部として保持する。
-    $password = (string)file_get_contents($passwordFile);
+    $rawPassword = file_get_contents($passwordFile, false, null, 0, 65537);
+    if ($rawPassword === false || strlen($rawPassword) > 65536) {
+        fwrite(STDERR, "パスワードファイルを読み込めません: {$passwordFile}\n");
+        exit(1);
+    }
+    $password = $rawPassword;
 } else {
     $password = readRecoveryInput(
         '新しいパスワード（入力内容は表示されます）: '
@@ -179,6 +190,10 @@ try {
 
     clearLoginFailures($db, $username);
     \Netarium\Services\Auth\ReauthenticationLimit::clear($db, $targetUserId);
+
+    $deleteBootstrapStmt = $db->prepare('DELETE FROM app_meta WHERE meta_key = :key');
+    $deleteBootstrapStmt->execute([':key' => \Netarium\Services\Auth\InitialSetup::SECRET_KEY]);
+    (new \Netarium\Repositories\AppMetaRepository($db))->set(\Netarium\Services\Auth\InitialSetup::COMPLETED_KEY, '1');
 
     $db->commit();
 
