@@ -17,6 +17,7 @@ final class ApiDispatcher
         header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
 
         $config = Config::create();
+        Request::setDefaultMaxBodyBytes((int)($config['api_max_request_bytes'] ?? Request::DEFAULT_MAX_BODY_BYTES));
 
         $actionMap = [
             'list_users' => \Netarium\Actions\Auth\ListUsersAction::class,
@@ -117,6 +118,13 @@ final class ApiDispatcher
         ];
 
         $sharedOperationActions = [
+            'list_users',
+            'create_user',
+            'update_user',
+            'delete_user',
+            'restore_user',
+            'reset_user_password',
+            'change_own_password',
             'data_quality',
             'set_quality_not_applicable',
             'export_devices_csv',
@@ -149,6 +157,7 @@ final class ApiDispatcher
             'delete_device_image',
             'update_device_images',
             'ping',
+            'test_exec',
             'test_ping',
         ];
         $auditedActionMap = [
@@ -188,6 +197,7 @@ final class ApiDispatcher
             'export_backup_zip' => 'export_backup_zip',
             'preview_backup_restore' => 'preview_backup_restore',
             'commit_backup_restore' => 'commit_backup_restore',
+            'ping' => 'monitoring.ping',
         ];
 
 
@@ -196,6 +206,10 @@ final class ApiDispatcher
             requireApiSession();
 
             $requestMethod = strtoupper($_SERVER['REQUEST_METHOD'] ?? '');
+            if ($requestMethod !== 'GET' && $requestMethod !== 'POST') {
+                header('Allow: GET, POST');
+                throw new ApiException('許可されていないHTTPメソッドです', 405);
+            }
 
             if ($imageUpload) {
                 $contentLength = (int)($_SERVER['CONTENT_LENGTH'] ?? 0);
@@ -228,7 +242,7 @@ final class ApiDispatcher
 
             requireApiAuthentication(!$imageUpload && $action === 'change_own_password');
 
-            if (!isset($actionMap[$action])) {
+            if (!is_string($action) || !isset($actionMap[$action])) {
                 throw new ApiException('不明なactionです', 404);
             }
 

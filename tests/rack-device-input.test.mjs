@@ -266,27 +266,29 @@ test('モード切替は選択・候補・種別popupを破棄し、対応する
 test('種別変更は自動機器名だけを更新し、カスタム名・空名の既定値・任意IPを扱う', async t => {
     const { input, get, changes } = fixture(t);
     assert.equal(input.type.value, 'switch');
-    assert.equal(input.name.value, getDefaultDeviceName('switch'));
+    const name = get('name');
+    const ip = get('ip');
+    assert.equal(name.value, getDefaultDeviceName('switch'));
     await get('new-mode').dispatch('click');
     await input.type.dispatch('click');
     const server = document.body.querySelector('.device-type-options').querySelectorAll('[role="option"]').find(option => option.value === 'server');
     const before = changes.length;
     await server.dispatch('click');
     assert.equal(changes.length, before + 1);
-    assert.equal(input.name.value, getDefaultDeviceName('server'));
+    assert.equal(name.value, getDefaultDeviceName('server'));
     assert.equal(input.type.textContent, DEVICE_TYPES.server.label);
-    await edit(input.name, '  試験機器  ');
+    await edit(name, '  試験機器  ');
     input.type.value = 'router';
     await input.type.dispatch('change');
-    assert.equal(input.name.value, '  試験機器  ');
+    assert.equal(name.value, '  試験機器  ');
     assert.equal(input.type.textContent, DEVICE_TYPES.router.label);
-    await edit(input.ip, '  192.0.2.99  ');
+    await edit(ip, '  192.0.2.99  ');
     assert.deepEqual(input.values, { name: '試験機器', ip: '192.0.2.99' });
-    await edit(input.name, '   ');
+    await edit(name, '   ');
     input.type.value = 'pc';
     await input.type.dispatch('change');
     assert.deepEqual(input.values, { name: getDefaultDeviceName('pc'), ip: '192.0.2.99' });
-    await edit(input.ip, '');
+    await edit(ip, '');
     assert.equal(input.values.ip, '');
 });
 
@@ -311,8 +313,8 @@ test('canChangeが偽の間は選択・モード・検索・種別・入力値�
     await get('new-mode').dispatch('click');
     allowed = false;
     const saved = input.values;
-    await edit(input.name, '変更不可');
-    await edit(input.ip, '192.0.2.55');
+    await edit(get('name'), '変更不可');
+    await edit(get('ip'), '192.0.2.55');
     input.type.value = 'server';
     await input.type.dispatch('change');
     assert.equal(input.type.value, 'switch');

@@ -428,6 +428,7 @@ class PingService
             $id = $target['id'];
             $requestedIp = $target['requested_ip'];
             $ip = '';
+            $failure = null;
 
             try {
                 $storedIp = $this->deviceRepo->getIpById($id);
@@ -441,34 +442,34 @@ class PingService
                         'response_ms' => null,
                         'error' => 'Ping全体の実行時間が上限を超えたため、実行していません',
                     ];
+                } elseif ($storedIp === null) {
+                    $failure = 'Ping処理エラー: 対象機器が存在しません';
+                } elseif ($requestedIp !== '' && $requestedIp !== $ip) {
+                    $failure = 'Ping処理エラー: 機器情報が更新されています。画面を再読み込みしてください';
+                } elseif (isset($decisions[$id]) && !$decisions[$id]['allowed']) {
+                    $pingResult = [
+                        'status' => 'unknown',
+                        'outcome' => 'skipped',
+                        'response_ms' => null,
+                        'error' => $decisions[$id]['error'],
+                    ];
                 } else {
-                    if ($storedIp === null) {
-                        throw new RuntimeException('対象機器が存在しません');
-                    }
-                    if ($requestedIp !== '' && $requestedIp !== $ip) {
-                        throw new RuntimeException('機器情報が更新されています。画面を再読み込みしてください');
-                    }
-                    if (isset($decisions[$id]) && !$decisions[$id]['allowed']) {
-                        $pingResult = [
-                            'status' => 'unknown',
-                            'outcome' => 'skipped',
-                            'response_ms' => null,
-                            'error' => $decisions[$id]['error'],
-                        ];
-                    } else {
-                        $pingResult = $this->pingHost(
-                            $ip,
-                            (int)($config['ping_timeout_ms'] ?? 1000),
-                            (bool)($config['restrict_private_ip_only'] ?? true)
-                        );
-                    }
+                    $pingResult = $this->pingHost(
+                        $ip,
+                        (int)($config['ping_timeout_ms'] ?? 1000),
+                        (bool)($config['restrict_private_ip_only'] ?? true)
+                    );
                 }
             } catch (Throwable $e) {
+                error_log('[Netarium Ping] ' . get_class($e) . ': ' . $e->getMessage());
+                $failure = 'Ping処理中に内部エラーが発生しました';
+            }
+            if ($failure !== null) {
                 $pingResult = [
                     'status' => 'red',
                     'outcome' => 'failure',
                     'response_ms' => null,
-                    'error' => 'Ping処理エラー: ' . $e->getMessage(),
+                    'error' => $failure,
                 ];
             }
 
@@ -520,7 +521,8 @@ class PingService
             if ($e instanceof PDOException && Database::isBusy($e)) {
                 throw new ApiException(
                     '現在、別の更新処理が実行されています。少し待ってから再度Pingしてください',
-                    409
+                    409,
+                    ['reason' => 'operation_busy']
                 );
             }
 

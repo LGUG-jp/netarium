@@ -11,9 +11,19 @@
             tabindex="-1"
         >
             <header class="placement-manager-header">
-                <h2 id="data-quality-title">
-                    データ品質診断
-                </h2>
+                <div class="modal-header-heading">
+                    <h2 id="data-quality-title">データ品質診断</h2>
+                    <button
+                        id="data-quality-help-btn"
+                        type="button"
+                        class="btn btn-tertiary btn-sm"
+                        aria-label="データ品質の診断結果について"
+                        aria-expanded="false"
+                        aria-controls="data-quality-help-popover"
+                    >
+                        ？診断結果について
+                    </button>
+                </div>
 
                 <button
                     type="button"
@@ -24,6 +34,22 @@
                     ×
                 </button>
             </header>
+
+            <section id="data-quality-help-popover" class="help-popover" role="dialog" aria-labelledby="data-quality-help-title" hidden>
+                <header class="help-popover-header">
+                    <h2 id="data-quality-help-title">診断結果について</h2>
+                    <button type="button" class="modal-close-btn" aria-label="閉じる">×</button>
+                </header>
+                <div class="help-popover-content" tabindex="0">
+                    <ul>
+                        <li><strong>診断対象：</strong>データベースに保存済みの機器・配置・接続などを調べます。入力途中や保存待ちの変更は含みません。</li>
+                        <li><strong>重大度：</strong>「エラー」は参照先の欠落や形式不正などの重大な問題。「警告」は未配置や IP の重複など確認・修正を勧める問題。「情報」はポート未指定や保守期限が近いなど運用上の確認項目です。</li>
+                        <li><strong>問題件数：</strong>機器数ではなく診断問題のグループ数です。たとえば複数機器で同じ IP が重複していても、その重複グループは 1 件です。</li>
+                        <li><strong>設定不要：</strong>指定した未入力項目を通常の一覧と件数から除外します。値を入力して解決した状態ではありません。「設定不要も表示」で対象を再表示できます。</li>
+                        <li><a href="help-insights.html#data-quality" target="_blank" rel="noopener">利用ガイド：データ品質診断（別タブ）</a></li>
+                    </ul>
+                </div>
+            </section>
 
             <div class="data-quality-body">
                 <section

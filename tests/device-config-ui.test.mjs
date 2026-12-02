@@ -25,7 +25,7 @@ test('個票Configタブの登録・閲覧・検索・コピー・…メニュ�
 
     let copied = '';
     Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { clipboard: { writeText: async value => { copied = value; } } } });
-    let revision = 0, items = [], failSave = null, failDelete = null, pendingSave = null, request = [];
+    let revision = 0, items = [], failSave = null, failDelete = null, failDetails = null, pendingSave = null, request = [];
     const deviceData = normalizeDevice({ id: 10, resource_revision: 7, name: '<script>device</script>', type: 'switch' });
     const snapshot = () => ({ ok: true, device_id: 10, device_revision: deviceData.resource_revision, data_revision: 100 + revision, revision, items: structuredClone(items) });
 
@@ -44,7 +44,13 @@ test('個票Configタブの登録・閲覧・検索・コピー・…メニュ�
         }
         if (action === 'save_device_config' && pendingSave) await pendingSave;
         const failure = action === 'save_device_config' ? failSave : action === 'delete_device_configs' ? failDelete : null;
-        if (failure) return new Response(JSON.stringify({ ok: false, error: 'private-body-must-not-be-echoed' }), { status: failure });
+        if (failure) {
+            return new Response(JSON.stringify({
+                ok: false,
+                error: 'private-body-must-not-be-echoed',
+                ...(failDetails ? { details: failDetails } : {})
+            }), { status: failure });
+        }
         if (action === 'save_device_config') {
             const id = revision + 1;
             items.unshift({ id, generation: id, content: payload.content, memo: payload.memo, actor_name: '<b>admin</b>', created_at: `2026-10-31T12:00:0${id}Z` });
@@ -159,10 +165,39 @@ test('個票Configタブの登録・閲覧・検索・コピー・…メニュ�
     assert.equal(editor.value, '');
     editor.value = '<script>not executable</script>\r\nhostname example'; await editor.dispatch('input');
     let draftText = editor.value;
-    const memo = document.getElementById('device-config-memo'); memo.value = 'テスト版'; await memo.dispatch('input');
+    const memo = document.getElementById('device-config-memo');
     assert.ok(configPanel.querySelector('.device-config-warning-box'));
     assert.ok(configPanel.querySelector('.device-config-sidebar'));
-    assert.equal(document.getElementById('device-config-memo-count').textContent, '4/200');
+    const validMemo = '𠮷'.repeat(200);
+    memo.value = `${validMemo} `; await memo.dispatch('input');
+    const beforeInvalidMemoSave = request.length;
+    await document.getElementById('device-config-save').click();
+    assert.equal(request.length, beforeInvalidMemoSave);
+    assert.equal(memo.value, `${validMemo} `, '上限を超えた末尾空白も保持する');
+    const memoError = document.getElementById(memo.getAttribute('aria-describedby'));
+    assert.match(memoError.textContent, /200文字以内/);
+    assert.equal(document.activeElement, memo);
+    await document.getElementById('ledger-sheet-tab-0').click();
+    assert.equal(configPanel.hidden, true);
+    const frames = [];
+    const requestFrame = window.requestAnimationFrame;
+    window.requestAnimationFrame = callback => frames.push(callback);
+    try {
+        document.getElementById('close-ledger-detail-pane-btn').focus();
+        const closing = ledger.closeLedgerDetailPane();
+        await setImmediate();
+        await document.getElementById('unsaved-changes-save').click();
+        assert.equal(await closing, false);
+        assert.equal(configPanel.hidden, false);
+        for (const callback of frames) callback();
+        assert.equal(document.activeElement, memo);
+        assert.equal(request.length, beforeInvalidMemoSave);
+        assert.equal(memo.value, `${validMemo} `);
+    } finally {
+        window.requestAnimationFrame = requestFrame;
+    }
+    memo.value = validMemo; await memo.dispatch('input');
+    assert.equal(memoError.hidden, true);
 
     // ファイル読込と保存失敗・409・二重送信防止
     let releaseFile;
@@ -185,6 +220,14 @@ test('個票Configタブの登録・閲覧・検索・コピー・…メニュ�
     assert.equal(document.getElementById('device-config-editor').value, draftText);
     assert.doesNotMatch(configPanel.textContent, /private-body/);
 
+    failDetails = { reason: 'operation_busy' };
+    failSave = 409;
+    await document.getElementById('device-config-save').click();
+    assert.equal(document.getElementById('device-config-save').disabled, false, 'operation_busy では再読込必須の版競合にしない');
+    assert.match(configPanel.querySelector('.device-config-notice').textContent, /排他処理/);
+    assert.equal(document.getElementById('device-config-editor').value, draftText);
+    failDetails = null;
+
     failSave = 409;
     await document.getElementById('device-config-save').click();
     assert.equal(document.getElementById('device-config-save').disabled, true);
@@ -204,6 +247,7 @@ test('個票Configタブの登録・閲覧・検索・コピー・…メニュ�
     assert.equal(request.filter(row => row.action === 'save_device_config').length, saveCount);
     release(); await firstSave; pendingSave = null;
     assert.equal(request.at(-1).payload.expected_device_revision, 8, '基本情報保存後の最新device_revisionを使う');
+    assert.equal(request.at(-1).payload.memo, validMemo);
     assert.equal(document.getElementById('device-config-text').value, draftText.replace(/\r\n/g, '\n'));
     assert.equal(appState.dataRevision, 101);
     assert.equal(document.getElementById('device-config-compare').disabled, true);
@@ -420,7 +464,79 @@ test('Config差分の両側検索・循環移動・比較切替と差分ブロ�
     await get('next').click();
     const currentDiffRows = multiDiff.querySelectorAll('.is-current-diff');
     assert.equal(currentDiffRows.length, 3);
-    assert.ok(currentDiffRows[0].classList.contains('is-diff-block-start'));
+    assert.equal(currentDiffRows[0].classList.contains('is-diff-block-start'), true);
     assert.equal(currentDiffRows[1].classList.contains('is-diff-block-start'), false);
     assert.ok(currentDiffRows[2].classList.contains('is-diff-block-end'));
+});
+
+test('device-config-modal: 保存で版競合後に再読込が operation_busy になっても競合状態を維持し、再読込成功で解除する', async t => {
+    const keys = ['window', 'document', 'Element', 'HTMLElement', 'HTMLInputElement', 'HTMLSelectElement',
+        'HTMLTextAreaElement', 'HTMLButtonElement', 'localStorage', 'fetch'];
+    const originals = new Map(keys.map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
+    installWorkspaceDom({ templates: ['templates/modals/ledger.php', 'templates/components/toast.php'], phpSetup: '$isAdmin = true;' });
+    class Input extends globalThis.Element {}
+    globalThis.HTMLInputElement = globalThis.HTMLSelectElement = globalThis.HTMLTextAreaElement = globalThis.HTMLButtonElement = Input;
+    globalThis.localStorage = { getItem: () => null, setItem() {} };
+    const { appState, normalizeDevice } = await import('../public/js/core/state.js');
+    const ledger = await import('../public/js/modals/ledger-modal.js');
+    appState.devices = [normalizeDevice({ id: 10, resource_revision: 7, name: 'sw-conflict', type: 'switch' })];
+
+    let loadMode = 'initial';
+    let saveMode = 'conflict';
+    globalThis.fetch = async url => {
+        const action = new URL(String(url), 'http://localhost').searchParams.get('action');
+        if (action === 'load_device_configs') {
+            if (loadMode === 'busy') {
+                return new Response(JSON.stringify({ ok: false, error: 'busy', details: { reason: 'operation_busy' } }), { status: 409 });
+            }
+            const rev = loadMode === 'reloaded' ? 2 : 1;
+            return new Response(JSON.stringify({ ok: true, revision: rev, device_revision: 7 + rev, data_revision: 100 + rev, items: [] }), { status: 200 });
+        }
+        if (action === 'save_device_config' && saveMode === 'conflict') {
+            return new Response(JSON.stringify({ ok: false, error: 'conflict' }), { status: 409 });
+        }
+        return new Response(JSON.stringify({
+            ok: true, revision: 3, device_revision: 9, data_revision: 103,
+            items: [{ id: 1, generation: 1, content: 'hostname sw-conflict', memo: '', actor_name: 'admin', created_at: '2026-11-27T00:00:00Z' }]
+        }), { status: 200 });
+    };
+    t.after(async () => {
+        const closing = ledger.closeLedgerDetailPane();
+        await setImmediate();
+        document.getElementById('unsaved-changes-discard')?.click();
+        await closing;
+        for (const [key, value] of originals) {
+            if (value) Object.defineProperty(globalThis, key, value); else delete globalThis[key];
+        }
+    });
+
+    await ledger.openLedgerDetail(10);
+    await getConfigTab().click();
+    await ledger.getConfigLoadPromise();
+    await document.getElementById('device-config-register').click();
+    const textarea = getConfigPanel().querySelector('textarea');
+    textarea.value = 'hostname sw-conflict';
+    await textarea.dispatch('input');
+    await document.getElementById('device-config-save').click();
+
+    assert.ok(document.getElementById('device-config-reload'));
+    assert.equal(document.getElementById('device-config-save').disabled, true);
+
+    // 再読込が一時ビジーになっても「再読込」維持・保存ボタン無効のまま。
+    loadMode = 'busy';
+    await document.getElementById('device-config-reload').click();
+    assert.ok(document.getElementById('device-config-reload'));
+    assert.equal(document.getElementById('device-config-save').disabled, true);
+    assert.match(getConfigPanel().querySelector('.device-config-notice').textContent, /排他処理/);
+
+    // 正常再読込で競合状態が解除され、保持入力のまま保存可能になる。
+    loadMode = 'reloaded';
+    await document.getElementById('device-config-reload').click();
+    assert.equal(document.getElementById('device-config-reload'), null);
+    assert.equal(document.getElementById('device-config-save').disabled, false);
+    assert.equal(getConfigPanel().querySelector('textarea').value, 'hostname sw-conflict');
+
+    saveMode = 'ok';
+    await document.getElementById('device-config-save').click();
+    assert.equal(document.getElementById('device-config-save'), null);
 });

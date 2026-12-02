@@ -6,6 +6,7 @@ const APP_SESSION_ABSOLUTE_SECONDS = 43200;
 
 function startAppSession(): void
 {
+    $GLOBALS['netarium_session_timed_out'] = false;
     $config = \Netarium\Core\Config::create();
     $directory = rtrim((string)$config['storage_dir'], '/\\')
         . DIRECTORY_SEPARATOR . 'sessions';
@@ -94,6 +95,14 @@ function startAppSession(): void
     $_SESSION['transport'] = $transport;
 
     enforceIdleTimeout();
+    if (PHP_SAPI !== 'cli' && !headers_sent()) {
+        header('Cache-Control: no-store');
+    }
+}
+
+function wasSessionTimedOut(): bool
+{
+    return ($GLOBALS['netarium_session_timed_out'] ?? false) === true;
 }
 
 function expireLegacyAppSession(): void
@@ -158,6 +167,7 @@ function enforceIdleTimeout(): void
         $now - $authenticatedAt >
             APP_SESSION_ABSOLUTE_SECONDS
     ) {
+        $GLOBALS['netarium_session_timed_out'] = true;
         clearAuthenticationSession();
         return;
     }
@@ -174,6 +184,7 @@ function enforceIdleTimeout(): void
         $now - $lastActivity >
             APP_SESSION_IDLE_SECONDS
     ) {
+        $GLOBALS['netarium_session_timed_out'] = true;
         clearAuthenticationSession();
         return;
     }

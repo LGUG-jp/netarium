@@ -456,6 +456,25 @@ class DeviceConfigTest extends TestCase
                 $this->assertFalse(str_contains($historyResponse, $secret));
                 $this->assertFalse(str_contains($logs, $secret));
             }
+
+            $beforeC1 = $this->load($client);
+            $client->postJson('/api.php?action=save_device_config', $this->input($beforeC1) + [
+                'content' => "hostname clean\n",
+                'memo' => "memo\xC2\x85nel",
+            ])->assertError(400);
+            $this->assertSame($beforeC1, $this->load($client));
+
+            // 既存の C1 制御文字を含む履歴もバックアップ検証・復元では従来の契約で受理する。
+            $validated = \Netarium\Services\Topology\DeviceConfigService::validateBackupRows(
+                [[
+                    'id' => 1, 'device_id' => 1, 'generation' => 1,
+                    'content' => "hostname legacy\n", 'created_at' => '2026-10-01T00:00:00Z',
+                    'actor_user_id' => 1, 'actor_name' => "admin\xC2\x85legacy", 'memo' => "memo\xC2\x85nel",
+                ]],
+                [['device_id' => 1, 'revision' => 1, 'next_generation' => 2]],
+                [1]
+            );
+            $this->assertSame("memo\xC2\x85nel", $validated['device_configs'][0]['memo']);
         });
     }
 }

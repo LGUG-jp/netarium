@@ -96,9 +96,10 @@ Node.js 標準の `node:test` ランナーを使用し、フロントエンド�
 
 ### PowerShell 配備モックテスト
 ```powershell
-# 一般権限で実行可能なモックテスト（2件）
+# 一般権限で実行可能なモックテスト（3件）
 powershell -ExecutionPolicy Bypass -File tests/uninstall-iis.test.ps1
 powershell -ExecutionPolicy Bypass -File tests/iis-lifecycle.test.ps1
+powershell -ExecutionPolicy Bypass -File tests/update.test.ps1
 
 # 一般権限で PWDB 辞書の fresh/update・欠損/破損拒否だけを実行（IIS/保護 ACL なし）
 powershell -NoProfile -ExecutionPolicy Bypass -File tests/setup-iis.test.ps1 -PasswordBlocklistOnly
@@ -130,7 +131,12 @@ IIS モックの試験は開発端末でも実行できます。`full-backup.tes
 | ファイル | 対象スクリプト | 実行権限 | 主な検証内容 |
 | :--- | :--- | :---: | :--- |
 | `setup-iis.test.ps1` | `scripts/setup-iis.ps1` | **管理者** (※)。`-PasswordBlocklistOnly`／`-ReleaseManifestOnly` は一般 | fresh の未作成／空 root／既存空 manifest ディレクトリへの正規配置、二重階層の防止、未管理ファイル・隠しファイル・junction の変更前拒否。PHP・INI・Site/Binding・FastCGI のモック検証、bootstrap 秘密の実発行・既存ファイル保全・非漏洩。辞書限定モードでは PWDB の fresh/update 後の全件拒否、標準本文・metadata の欠損／破損時の診断失敗、任意追加辞書の未設定許容と更新時の保持 |
+| `setup-discovery.test.ps1` | `scripts/setup-iis.ps1` | 一般 | 推奨構成・既存サイトのプレビューと停止範囲、キャンセル、ロック競合、確認後の構成変化と非対応プール ID の拒否 |
 | `uninstall-iis.test.ps1` | `scripts/uninstall-iis.ps1` | 一般 | サイト・プール削除、共用 FastCGI の保護、データ保持・完全削除（`-RemoveData`）のモック検証 |
+| `update.test.ps1` | `scripts/update.ps1` | 一般 | 更新事前確認での WAS／W3SVC 停止検出（自動起動なし・変更前終了）、失敗時の元例外メッセージ・発生元ファイル・行番号・スクリプトスタックトレース出力と非機密露出のモック検証 |
+| `deployment-context.test.ps1` | `scripts/deployment-context.ps1` | 一般 | IIS 対象の検出・選択、PHP CLI と CGI の対応、停止中・共有プール、IPv6 と全バインディングの検証 URL、明示指定の不一致 |
+| `backup-discovery.test.ps1` | `scripts/backup-full.ps1`／`restore-full.ps1`／`full-backup-common.ps1` | 一般 | バックアップ・復元の対象自動解決、`-PlanOnly`、作業先の `public`／`InstallRoot` 重複拒否、PHP・IIS サービス検査、ロック後構成変化の拒否、復元 ZIP 選択と非対話 `-Archive` 必須 |
+| `manage.test.ps1` | `scripts/manage.ps1` | 一般 | 5 操作の呼出し、プレビュー引数、撤去の選択、失敗・キャンセル後のメニュー復帰 |
 | `fresh-setup-order.test.ps1` | `scripts/setup-iis.ps1`／`scripts/deployment-common.ps1` | **管理者** (※) | staging検査・配置・IIS構成・秘密発行・公開の順序、秘密生成前の専用ACL。未作成／空root／既存空publicのbootstrap発行後rollback、元の空public・ACL・IIS初期状態と残留物なし、旧snapshotの既存data／外部storageの保全 |
 | `existing-setup-acl.test.ps1` | `scripts/setup-iis.ps1` | **管理者** (※) | 既存setupの受付停止・要求排出・Pool停止（Starting/Stopping遷移を含む）、実NTFSのACL書込み失敗／所有者不一致、失敗時停止維持・再開失敗・元の稼働状態とDB／設定本文の保持 |
 | `iis-lifecycle.test.ps1` | `scripts/test-iis-lifecycle.ps1` | 一般 | 配備ライフサイクル監査ハーネスの JSON 差分比較・状態判定ロジックの検証 |
@@ -159,6 +165,7 @@ IIS モックの試験は開発端末でも実行できます。`full-backup.tes
 | `PasswordPolicyTest.php` | 初回パスワード変更強制（admin/viewer）、管理者再設定、DB スキーマ 9→10 移行、中途失敗時のロールバック |
 | `LoadSaveTest.php` | 構成データ（機器・ビュー・配置・リンク）の初期ロード、保存、リビジョン不一致（409 Conflict）競合制御 |
 | `ResourceSaveTest.php` | リソース単位（機器／ビュー／系統／メモ／ラック／棚板／フロア配置参照）の保存、スキーマ 11〜16 移行、面×U×横幅衝突、両側 revision による移設、全体保存時の搭載・棚板保持、バッチ rollback、隔離 PHP での Unicode 保存・ロード・ZIP 復元 |
+| `BuildingHierarchyTest.php` | 建物・フロア階層と機器の設置先の保存・削除、建物ビューの設定と位置合わせの競合、旧階層の移行・Web ZIP 変換・診断 |
 | `ConnectionSaveTest.php` | スキーマ 26 からの分類・経路方向、接続・ポートの原子的保存と履歴、VLAN設定コピーの競合、未移行VLANの再設定と削除、接続削除による連鎖削除と配置解除時の残存 |
 | `PortVlanMigrationTest.php` | スキーマ 27 → 28 の未移行VLANの退避、ポートへの非転記、リンク・機器の削除による連鎖削除、接続とポートの版更新 |
 | `BackupTest.php` | `netarium-config` 形式 1 のスキーマ 11〜29 復元判定、設定不要・ポートの VLAN設定・未移行VLAN・共通接続・経路・保留行・採番の往復と旧構成の変換、IPAM・Config・変更履歴・ラック・図面の往復、事前退避、逆方向や未知形式の拒否、画像同一性・利用者・セッションの保全 |
@@ -314,7 +321,7 @@ Node.js 標準の `node:test` を使用。「純粋ロジック（`*-data`）」
 ### Ping・品質診断・ダッシュボード
 - `ping-result-data.test.mjs`: Ping 結果の集計、CSV シリアライズ、数式エスケープ
 - `ping-results-ui.test.mjs`: Ping 結果ダイアログの表示、絞り込み、CSV ダウンロード
-- `ping-help-modal.test.mjs`: Ping ヘルプダイアログの開閉・フォーカス
+- `help-popover.test.mjs`: Ping・SSH ヘルプの開閉、スクロール追従、親モーダルとフォーカスの整合
 - `data-quality.test.mjs`: データ品質診断モーダルのイシュー表示、修正導線
 - `dashboard.test.mjs`: ダッシュボード集計モデル、グラフ・リスト表示
 

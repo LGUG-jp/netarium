@@ -173,7 +173,7 @@ else
 fi
 echo "Step 3: Running database migration and installation check..."
 if ! "${COMPOSE_CMD[@]}" run --rm --no-deps web php -r '
-    require "/var/www/html/src/Core/Config.php";
+    require "/var/www/html/bootstrap.php";
     $cfg = \Netarium\Core\Config::create("/var/www/html");
     $cmd = escapeshellcmd(PHP_BINARY)
         . " " . escapeshellarg("/var/www/html/scripts/check-install.php")

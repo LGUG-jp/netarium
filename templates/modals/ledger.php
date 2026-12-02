@@ -222,7 +222,7 @@
                 ></div>
             </div>
 
-            <p class="ledger-maintenance-expiry-note">
+            <p id="ledger-maintenance-expiry-note" class="ledger-maintenance-expiry-note" hidden>
                 保守期限の「YYYY-MM」は年月のみの情報です。区分判定・期限順では月末を暫定期限とし、元の値は変更しません。
             </p>
 

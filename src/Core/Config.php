@@ -78,6 +78,14 @@ final class Config
             'expose_error_detail' => false,
 
             'max_views' => 100,
+            'max_devices' => 10000,
+            'max_additional_ips_per_device' => 100,
+            'max_canvas_notes_per_view' => 500,
+            'max_device_ports' => 50000,
+            'max_address_spaces' => 500,
+            'max_ip_segments' => 5000,
+            'max_reclassify_records' => 5000,
+            'api_max_request_bytes' => \Netarium\Core\Request::DEFAULT_MAX_BODY_BYTES,
             // 旧図面を再変換せず復元するための寸法契約。新規登録は別の長辺上限を使う。
             'max_floor_plan_width' => 10000,
             'max_floor_plan_height' => 10000,

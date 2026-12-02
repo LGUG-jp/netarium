@@ -32,8 +32,8 @@ Import-Module WebAdministration
 
 次を満たすWindows x64・Non Thread Safe版PHPをWeb公開領域外（例:`C:\php`）に配置します。
 
-- PHP 8.5.5以上。同じPHP配布物の`php.exe`（CLI）と`php-cgi.exe`（IIS FastCGI）を使用
-- SQLite Library 3.51.3以上
+- PHP 8.5.13以上。同じPHP配布物の`php.exe`（CLI）と`php-cgi.exe`（IIS FastCGI）を使用
+- SQLite Library 3.54.1以上
 - 必須拡張: `PDO`、`pdo_sqlite`、`sqlite3`、`fileinfo`、`zip`、`gd`、`exif`、`session`、`json`、`mbstring`
 - 推奨拡張: `intl`
 - CLIと実IIS FastCGIの両方でArgon2idの生成・照合に対応するPHPビルド。初期costは`memory_cost=19456` KiB、`time_cost=2`、`threads=1`。非対応なら作業を中止し、bcryptで代替しない
@@ -56,11 +56,14 @@ max_file_uploads = 20
 memory_limit = 512M
 max_execution_time = 300
 date.timezone = Asia/Tokyo
+expose_php = Off
+display_errors = Off
+session.upload_progress.enabled = 0
 log_errors = On
 error_log = "C:\php\logs\Netarium\php-errors.log"
 ```
 
-`mbstring`は台帳文字列のコードポイント制限やCSV取込のために必須です。`intl`は任意の推奨拡張です。`log_errors = On`と`error_log = "C:\php\logs\Netarium\php-errors.log"`を指定します。未設定または書込不能な保存先ではFastCGIのSTDERR出力検知（`stderrMode="ReturnStdErrIn500"`）により、データベースbusy等のHTTP 503応答がIISによってHTTP 500へ変換されるため、[ログディレクトリ作成・PoolへのACL付与・実IISでの追記確認](deployment.md#php-error-log)も実施します。手動配備では第3節のPool作成後、Site開始前にログ領域を準備します。`php.ini`を変更した場合は同じ拡張設定を重複させず、実際に読まれているファイルを確認します。FastCGIの`activityTimeout`と`requestTimeout`も最低180秒、通常は300秒にします。
+`mbstring`は台帳文字列のコードポイント制限やCSV取込のために必須です。`intl`は任意の推奨拡張です。`expose_php = Off`、`display_errors = Off`、`session.upload_progress.enabled = 0`を設定し、`log_errors = On`と`error_log = "C:\php\logs\Netarium\php-errors.log"`を指定します。未設定または書込不能な保存先ではFastCGIのSTDERR出力検知（`stderrMode="ReturnStdErrIn500"`）により、データベースbusy等のHTTP 503応答がIISによってHTTP 500へ変換されるため、[ログディレクトリ作成・PoolへのACL付与・実IISでの追記確認](deployment.md#php-error-log)も実施します。手動配備では第3節のPool作成後、Site開始前にログ領域を準備します。`php.ini`を変更した場合は同じ拡張設定を重複させず、実際に読まれているファイルを確認します。FastCGIの`activityTimeout`と`requestTimeout`も最低180秒、通常は300秒にします。
 
 ```powershell
 $PhpCli = 'C:\php\php.exe'
@@ -77,7 +80,7 @@ $PhpCgi = 'C:\php\php-cgi.exe'
 既存の手動編集済み`php.ini`はリリース更新では書き換わりません。上記のCLI／CGIが実際に読んでいるファイルで、アップロード上限を32M、POST全体を34Mへ変更し、対象Poolをリサイクルします。PHPの`M`はMiBです。メモリ512Mと実行時間300秒は縮小しません。実FastCGIの有効値とIIS要求上限との整合を、上記コマンドと`scripts/check-install.php`で確認してください。
 CLIとCGIの設定確認に加え、[開発ガイド（配備の確認）](development.md#配備スクリプトの確認)で実FastCGIのgeneration・verifyと単発／同時負荷を確認します。受入基準は配備先承認で定め、CLI結果だけで実IISの対応・性能を合格にしません。
 
-PHPの両実行ファイルが8.5.5以上であること、SQLite Libraryが3.51.3以上であること、必須拡張が両方に読み込まれていること、`php-cgi.exe`が意図した`php.ini`を読んでいることを確認します。IIS実行IDから`php-cgi.exe`を実行できる必要があります。Pingを利用する場合は、さらに`exec`を無効化せず、同じ実行IDから`ping.exe`を実行できるようにします。
+PHPの両実行ファイルが8.5.13以上であること、SQLite Libraryが3.54.1以上であること、必須拡張が両方に読み込まれていること、`php-cgi.exe`が意図した`php.ini`を読んでいることを確認します。IIS実行IDから`php-cgi.exe`を実行できる必要があります。Pingを利用する場合は、さらに`exec`を無効化せず、同じ実行IDから`ping.exe`を実行できるようにします。
 
 ## 2. リリースと実行時領域を用意する
 

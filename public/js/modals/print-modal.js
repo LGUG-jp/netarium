@@ -56,7 +56,7 @@ async function updatePrintPreview() {
         const rect = sheet.querySelector('svg').getBoundingClientRect();
         sheet.dataset.printScale = String(calculatePrintScale(model.bounds, rect.width, rect.height));
         document.getElementById('print-page-style').textContent =
-            `@page { size: ${model.orientation}; margin: 0; }`;
+            `@page { size: ${model.orientation === 'landscape' ? 'landscape' : 'portrait'}; margin: 0; }`;
         document.body.classList.add('print-preview-active');
         printReady = true;
         button.disabled = false;

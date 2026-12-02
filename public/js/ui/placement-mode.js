@@ -67,11 +67,13 @@ import { endLinkMode } from '../core/link-mode.js';
 import { FLOOR_RACK_ICON } from '../canvas/floor-racks.js';
 import { hasResourceConflict } from '../core/save-queue.js';
 import { finishCanvasContextToolbar } from './canvas-context-toolbar.js';
+import { closeHelpPopover } from './help-popover.js';
 
 let ghostClientPoint = null;
 
 eventBus.on('placement-mode:exit', exitPlacementMode);
 eventBus.on('placement-mode:view-changed', () => {
+    closeHelpPopover({ triggerId: 'placement-help-btn' });
     resetPlacementFloorFilter();
     if (placementState.tab === 'rack' || getCurrentView()?.view_type === 'rack') exitPlacementMode();
     else syncPlacementModeUi();
@@ -215,6 +217,7 @@ export function exitPlacementMode() {
     if (!placementState.active) {
         return;
     }
+    closeHelpPopover({ triggerId: 'placement-help-btn' });
     placementState.active = false;
     placementState.newDeviceType = null;
     placementState.selectedRackId = null;

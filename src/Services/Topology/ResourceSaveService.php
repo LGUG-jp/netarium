@@ -29,6 +29,16 @@ final class ResourceSaveService
     {
         $deviceOperations = $this->operations($input['devices'] ?? null, '機器');
         $viewOperations = $this->operations($input['views'] ?? null, 'ビュー');
+        $maxDevices = max(1, (int)($config['max_devices'] ?? 10000));
+        $maxViews = max(1, (int)($config['max_views'] ?? 100));
+        $maxNotesPerView = max(1, (int)($config['max_canvas_notes_per_view'] ?? 500));
+        $maxAdditionalIps = max(1, (int)($config['max_additional_ips_per_device'] ?? DeviceIpAddressRepository::MAX_PER_DEVICE));
+        if (count($deviceOperations) > $maxDevices) {
+            throw new ApiException("機器は最大{$maxDevices}件まで登録できます", 400);
+        }
+        if (count($viewOperations) > $maxViews) {
+            throw new ApiException("ビューは最大{$maxViews}件まで登録できます", 400);
+        }
         $maps = ['devices' => [], 'views' => [], 'placements' => [], 'canvas_notes' => [], 'rack_shelves' => []];
         $deletedDevices = [];
         $deletedViews = [];
@@ -40,6 +50,9 @@ final class ResourceSaveService
         foreach ($viewOperations as $viewId => $operation) {
             if ($operation['operation'] === 'delete') {
                 continue;
+            }
+            if (count($operation['canvas_notes']) > $maxNotesPerView) {
+                throw new ApiException("ビューID {$viewId}のメモ数が上限{$maxNotesPerView}件を超えています", 400);
             }
             foreach ($operation['placements'] as $row) {
                 $row = $this->topologyRow($row, $viewId, '配置');
@@ -77,6 +90,21 @@ final class ResourceSaveService
             );
             if ($conflicts !== []) {
                 throw new ApiException('保存対象が他の利用者または別画面で更新・削除されています', 409, ['conflicts' => $conflicts]);
+            }
+
+            $deviceOpCounts = array_count_values(array_column($deviceOperations, 'operation'));
+            $netNewDevices = ($deviceOpCounts['create'] ?? 0) - ($deviceOpCounts['delete'] ?? 0);
+            if ($netNewDevices > 0 && count($devices) + $netNewDevices > $maxDevices) {
+                throw new ApiException("機器は最大{$maxDevices}件まで登録できます", 400);
+            }
+            $viewOpCounts = array_count_values(array_column($viewOperations, 'operation'));
+            $netNewViews = ($viewOpCounts['create'] ?? 0) - ($viewOpCounts['delete'] ?? 0);
+            $nextViewCount = count($views) + $netNewViews;
+            if ($nextViewCount < 1) {
+                throw new ApiException('ビューを最低1件登録してください', 400);
+            }
+            if ($netNewViews > 0 && $nextViewCount > $maxViews) {
+                throw new ApiException("ビューは最大{$maxViews}件まで登録できます", 400);
             }
 
             foreach ($deviceOperations as $localId => $operation) {
@@ -459,7 +487,7 @@ final class ResourceSaveService
                 $additionalIps = $device['additional_ips'];
                 unset($device['additional_ips'], $device['ip_conflicts_confirmed']);
                 $this->writeRow('devices', $device, $operation['operation'] === 'create');
-                (new DeviceIpAddressRepository($this->db))->saveForDevice($id, $additionalIps, $device['ip']);
+                (new DeviceIpAddressRepository($this->db))->saveForDevice($id, $additionalIps, $device['ip'], $maxAdditionalIps);
                 $changedDeviceIds[$id] = true;
                 if ($previousIp === null || $previousIp !== $normalizedDevices[$id]['ip']) {
                     $stmt = $this->db->prepare("INSERT INTO device_monitor_status (device_id, status, last_checked_at, last_response_ms, last_error)
@@ -646,8 +674,8 @@ final class ResourceSaveService
                 throw new ApiException("{$label}IDが不正または重複しています", 400);
             }
             if ($row['operation'] !== 'create') {
-                $revision = filter_var($row['expected_revision'] ?? null, FILTER_VALIDATE_INT);
-                if ($revision === false || $revision <= 0) {
+                $revision = $row['expected_revision'] ?? null;
+                if (!is_int($revision) || $revision <= 0 || $revision > ResourceId::MAX) {
                     throw new ApiException("{$label}ID {$id}: リビジョンが指定されていません。再読み込みしてください", 400);
                 }
                 $row['expected_revision'] = $revision;

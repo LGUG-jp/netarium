@@ -474,16 +474,20 @@ function summarizePublicDoc(content, relPath) {
 
 function transformDocContent(content, relPath) {
     let c = content.replace(/\r\n/g, '\n');
+    // カタログは既存の docs/design/ 除外対象。公開文書の案内行だけを落とす。
+    if (relPath === 'docs/README.md' || relPath === 'docs/design-guidelines.md') {
+        c = c.replace(/^- \[[^\]\n]+\]\(design\/design-system\.html\)[^\n]*(?:\n|$)/gm, '');
+    }
     if (relPath === 'docs/development.md') {
         const start = c.indexOf('\n## 必要な環境');
         if (start === -1) throw new Error('開発ガイドの公開手順開始位置が見つかりません');
         c = '# Netarium開発ガイド\n\n開発環境、変更に応じた確認、回帰テストと性能評価の実行手順です。現在の構造は[アーキテクチャ](architecture.md)を参照してください。\n' + c.slice(start);
-        c = removeDocSections(c, title => title === '3. 計測記録の扱い');
+        c = removeDocSections(c, title => title === '3. 計測記録の扱い' || title.startsWith('過去の実装・検証記録'));
         c = c.replace(/#125の制作時には[\s\S]*?(?=実ブラウザーでの確認は)/, '');
         c = c.replace(/実ブラウザーでの確認は、[\s\S]*?再確認時は、/, '実ブラウザーでは、');
         c = c.replace(/ADR 0001（Phase 0）に基づき、/, '');
         c = c.replace(/privateリポジトリのcheckoutに読取りが必要で、/, 'リポジトリのcheckoutに読取りが必要で、');
-        c = c.replace(/将来の設計や互換性へ影響する判断は`docs\/decisions`へADRとして記録します。/, '将来の設計や互換性へ影響する判断はPull Requestに理由と制約を記録します。');
+        c = c.replace(/将来の設計や互換性へ影響する判断は\s*`docs\/decisions`\s*へ\s*ADR\s*として記録します。/, '将来の設計や互換性へ影響する判断はPull Requestに理由と制約を記録します。');
         c = c.split(/(`{3,}[\s\S]*?`{3,}|~{3,}[\s\S]*?~{3,})/g).map((part, index) => index % 2 ? part :
             part.split(/\n\s*\n/).filter(paragraph =>
                 !/(?:成功しました|通過しました|通過しています|確認しました|描画しています|一括合格|今回実行していません)/.test(paragraph)
@@ -674,8 +678,11 @@ const SECRET_PATTERNS = [
     },
     {
         name: 'Internal Domain URL (.local / .internal / .corp)',
-        regex: /https?:\/\/[a-zA-Z0-9\-]+\.(?:local|internal|corp)(?::\d+)?(?:\/|\b)/i,
-        allowInTests: false
+        regex: /https?:\/\/[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*\.(?:local|internal|corp)(?::\d+)?(?:\/|\b)/i,
+        allowInTests: false,
+        docAllowlist: [
+            /^https?:\/\/netarium\.(?:example|intra)\.local(?::\d+)?(?:\/|\b)/i
+        ]
     }
 ];
 
@@ -711,9 +718,18 @@ for (const rel of publicFiles) {
     const lines = content.split(/\r?\n/);
 
     for (const pat of SECRET_PATTERNS) {
+        const docRegex = pat.docAllowlist
+            ? new RegExp(pat.regex.source, pat.regex.flags.includes('g') ? pat.regex.flags : pat.regex.flags + 'g')
+            : null;
         for (let i = 0; i < lines.length; i++) {
             const line = lines[i];
             if (pat.regex.test(line)) {
+                if (rel.startsWith('docs/') && docRegex && pat.docAllowlist) {
+                    const matches = line.match(docRegex) || [];
+                    if (matches.length > 0 && matches.every(m => pat.docAllowlist.some(al => al.test(m)))) {
+                        continue;
+                    }
+                }
                 if (isTest && pat.allowInTests && pat.testAllowlist) {
                     const allowed = pat.testAllowlist.some(al => al.test(line));
                     if (allowed) {

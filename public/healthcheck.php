@@ -1,12 +1,10 @@
 <?php
 declare(strict_types=1);
 
-require_once dirname(__DIR__) . '/bootstrap.php';
-
-header('Content-Type: application/json; charset=UTF-8');
-header('Cache-Control: no-store, no-cache, must-revalidate');
+ini_set('display_errors', '0');
 
 try {
+    require_once dirname(__DIR__) . '/bootstrap.php';
     $config = \Netarium\Core\Config::create();
     $storageDir = (string)$config['storage_dir'];
     $dbDir = dirname(APP_DB_FILE);
@@ -27,8 +25,12 @@ try {
         }
     }
 
-    echo json_encode(['status' => 'ok'], JSON_UNESCAPED_SLASHES);
+    $status = 'ok';
 } catch (\Throwable) {
     http_response_code(503);
-    echo json_encode(['status' => 'unavailable'], JSON_UNESCAPED_SLASHES);
+    $status = 'unavailable';
 }
+
+header('Content-Type: application/json; charset=UTF-8');
+header('Cache-Control: no-store, no-cache, must-revalidate');
+echo json_encode(['status' => $status], JSON_UNESCAPED_SLASHES);

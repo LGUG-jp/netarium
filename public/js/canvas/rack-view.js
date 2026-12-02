@@ -9,9 +9,9 @@ import { openPanel } from '../ui/property-panel.js';
 import { registerModalOpen, registerModalClose, getTopModalContainer } from '../core/modal-focus.js';
 import { eventBus } from '../core/event-bus.js';
 import { showCanvasContextToolbar, hideCanvasContextToolbar } from '../ui/canvas-context-toolbar.js';
+import { closeHelpPopover, toggleHelpPopover } from '../ui/help-popover.js';
 import { closeDeviceTypePicker } from '../ui/device-type-picker.js';
 import { createRackDeviceInput } from '../ui/rack-device-input.js';
-import { validateDeviceValues } from '../core/device-validation.js';
 import { createRackTransferConfirmation } from '../ui/rack-transfer-confirmation.js';
 import { suppressCanvasClickOnce } from './interaction-state.js';
 import { isShelfAdding, setShelfAdding, openShelfDialog, showShelfPanel, shelfForDevice, shelfLocation, deviceRackLocation, shelfMembers } from './rack-shelves.js';
@@ -131,8 +131,7 @@ export function openRackMountDialog({ viewId, face = 'front', startU = 1, height
     });
     activeDeviceInput = deviceInput;
     deviceArea.appendChild(deviceInput.element);
-    const { search, type, name, ip } = deviceInput;
-    Object.assign(fields, { search, type, name, ip });
+    const { type } = deviceInput;
     const positionArea = element('section', 'rack-mount-position-area');
     positionArea.setAttribute('aria-label', 'ラック搭載位置の設定');
     const rackName = id => appState.views.find(row => Number(row.id) === Number(id))?.name || '不明なラック';
@@ -243,9 +242,9 @@ export function openRackMountDialog({ viewId, face = 'front', startU = 1, height
         submit.textContent = pendingTransfer ? '移設を確定' : newDevice ? '登録して搭載' : moving ? 'ラックへ移設' : sourcePreview ? '搭載位置を変更' : 'ラックへ搭載';
         legacyNotice.hidden = mounted?.face !== 'both';
         const failure = positionError(mount);
-        const inputErrors = newDevice ? Object.values(validateDeviceValues(deviceInput.values).errors).join('\n') : '';
-        error.textContent = failure || inputErrors;
-        submit.disabled = submitting || !!failure || !!inputErrors || (!newDevice && !getDeviceById(selectedId));
+        const validDeviceInput = deviceInput.validateNewDevice();
+        error.textContent = failure;
+        submit.disabled = submitting || !!failure || !validDeviceInput || (!newDevice && !getDeviceById(selectedId));
     }
     let previousFace = fields.face.value;
     fields.face.addEventListener('change', () => {
@@ -284,7 +283,7 @@ export function openRackMountDialog({ viewId, face = 'front', startU = 1, height
             } finally {
                 submitting = false;
                 if (dialog === overlay) submit.disabled = !!positionError(readMount()) ||
-                    Object.keys(validateDeviceValues(deviceInput.values).errors).length > 0 || !current();
+                    !deviceInput.validateNewDevice() || !current();
             }
             return;
         }
@@ -366,6 +365,10 @@ export function renderRackView() {
     const view = getCurrentView(); const active = view?.view_type === 'rack';
     if (appState.world) appState.world.hidden = active;
     if (!root) return active;
+    const previousHelp = document.getElementById('rack-help-btn');
+    const restoreHelpFocus = active && previousHelp?.dataset.viewId === String(view.id) &&
+        document.activeElement?.closest?.('#rack-help-btn, #rack-help-popover');
+    closeHelpPopover({ triggerId: 'rack-help-btn' });
     root.hidden = !active;
     appState.canvas?.classList.toggle('rack-active', active);
     cancelRange?.(); cancelMountDrag?.();
@@ -389,7 +392,11 @@ export function renderRackView() {
     const surface = document.getElementById('rack-surface');
     surface.replaceChildren();
     const settings = appState.rackSettings.find(row => Number(row.view_id) === Number(view.id));
-    if (!settings) { surface.appendChild(element('p', 'form-error', 'ラック設定を読み込めません。最新データを再読込してください。')); return true; }
+    if (!settings) {
+        previousHelp?.remove();
+        surface.appendChild(element('p', 'form-error', 'ラック設定を読み込めません。最新データを再読込してください。'));
+        return true;
+    }
     const mounts = rackMounts(view.id);
     const shelves = (appState.rackShelves || []).filter(row => Number(row.view_id) === Number(view.id));
     const occupancy = [...mounts, ...shelves.map(row => ({ ...row, width_slot: 'full' }))];
@@ -403,7 +410,17 @@ export function renderRackView() {
     const locationText = [viewHierarchyPath(view, appState), settings.location].filter(Boolean).join(' / ');
     if (locationText) header.appendChild(element('p', '', locationText));
     if (hasResourceConflict('views', view.id)) header.appendChild(button('このラックを再読込', () => eventBus.emit('rack:reload', view.id)));
+    const help = element('button', 'btn btn-tertiary btn-sm', '？使い方');
+    help.type = 'button';
+    help.id = 'rack-help-btn';
+    help.dataset.viewId = String(view.id);
+    help.setAttribute('aria-label', 'ラック搭載図の使い方');
+    help.setAttribute('aria-expanded', 'false');
+    help.setAttribute('aria-controls', 'rack-help-popover');
+    help.addEventListener('click', event => toggleHelpPopover(event.currentTarget));
+    header.appendChild(help);
     renderFloorRackReturn();
+    if (restoreHelpFocus) help.focus({ preventScroll: true });
     const status = document.getElementById('rack-range-summary');
     const mountButton = document.getElementById('rack-range-mount-btn');
     const cancelButton = document.getElementById('rack-range-cancel-btn');
@@ -414,6 +431,7 @@ export function renderRackView() {
     }
     const cells = [];
     const clear = () => {
+        if (rangeSelection) closeHelpPopover({ triggerId: 'rack-help-btn' });
         rangeSelection = null; hideCanvasContextToolbar('rack-range');
         for (const cell of cells) { cell.classList.remove('rack-range-selected'); cell.setAttribute('aria-pressed', 'false'); }
     };

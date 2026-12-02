@@ -15,6 +15,13 @@ $previousState = Get-Variable -Name netariumUninstallState -Scope Global -ErrorA
 $mockCommands = @'
 function Assert-Administrator {}
 function Assert-WebAdministration {}
+function Get-Service { param($Name, $ErrorAction) @{ Status = 'Running' } }
+function Enter-NetariumMaintenanceLock {
+    param($InstallRoot)
+    $global:netariumUninstallState.Locks++
+    if ($global:netariumUninstallState.Drift) { $global:netariumUninstallState.Sites[0].Id++ }
+    @{ Stream = [IO.MemoryStream]::new() }
+}
 function Test-Path {
     param([string]$LiteralPath, [string]$Path, [string]$PathType)
     $target = if ($PSBoundParameters.ContainsKey('LiteralPath')) { $LiteralPath } else { $Path }
@@ -38,6 +45,10 @@ function Get-WebApplication {
     foreach ($app in $global:netariumUninstallState.Applications) {
         if ($app.Site -eq $Site) { $app }
     }
+}
+function Get-WebVirtualDirectory {
+    param([string]$Site, [string]$Application, [string]$ErrorAction)
+    $global:netariumUninstallState.VirtualDirectories | Where-Object { $_.Site -eq $Site -and $_.Application -eq $Application }
 }
 function Get-WebConfigurationLocation {
     param([string]$Name, [string]$PSPath, [string]$ErrorAction)
@@ -109,6 +120,7 @@ function Remove-CimInstance {
 function Read-Host {
     param([string]$Prompt)
     $global:netariumUninstallState.Prompts++
+    if ($global:netariumUninstallState.DriftOnPrompt) { $global:netariumUninstallState.Sites[0].Id++ }
     return $global:netariumUninstallState.Answer
 }
 '@
@@ -120,7 +132,7 @@ function Assert-Case {
 }
 
 function New-Case {
-    param([string]$Name)
+    param([string]$Name, [string]$SiteName = 'NetariumUninstallTest', [string]$PoolName = 'NetariumUninstallPool')
     $parent = Join-Path $sandbox $Name
     $install = Join-Path $parent 'install'
     $rollback = Join-Path $parent 'rollback'
@@ -133,26 +145,29 @@ function New-Case {
     foreach ($file in @('bootstrap.php', 'auth.php', 'database.php', 'version.php', 'config/app.example.php', 'public/index.php', 'data/private.db')) {
         [IO.File]::WriteAllText((Join-Path $install $file), $file)
     }
+    [IO.File]::WriteAllText((Join-Path $install 'bootstrap.php'), '<?php \Netarium\Autoloader::register();')
+    [IO.File]::WriteAllText((Join-Path $install 'public/web.config'), '<configuration />')
+    [IO.File]::WriteAllText((Join-Path $install 'public/api.php'), '<?php')
     [IO.File]::WriteAllText((Join-Path $install 'unmanaged.keep'), 'keep')
     $snapshot = Join-Path $rollback 'snapshot-1'
     [void][IO.Directory]::CreateDirectory($snapshot)
-    $siteName = 'NetariumUninstallTest'
-    $poolName = 'NetariumUninstallPool'
     [IO.File]::WriteAllText((Join-Path $snapshot 'manifest.json'), ([pscustomobject]@{
         TargetPath = $install; SnapshotPath = $snapshot; SiteName = $siteName; ApplicationPoolName = $poolName
     } | ConvertTo-Json))
     [IO.File]::WriteAllText((Join-Path $snapshot 'snapshot.keep'), 'snapshot')
     [IO.File]::WriteAllText((Join-Path $rollback 'update.lock'), 'lock')
-    $site = [pscustomobject]@{ Name = $siteName; PhysicalPath = (Join-Path $install 'public'); ApplicationPool = $poolName }
+    $site = [pscustomobject]@{ Name = $siteName; Id = 1; PhysicalPath = (Join-Path $install 'public'); ApplicationPool = $poolName }
     $global:netariumUninstallState = @{
         SiteName = $siteName; PoolName = $poolName; Cgi = $cgi
         Sites = @($site); Applications = @(); PoolExists = $true; LocationExists = $true
+        VirtualDirectories = @()
         SiteRunning = $true; PoolRunning = $true
         LocationHandlers = @([pscustomobject]@{ name = 'Netarium-PHP'; path = '*.php'; modules = 'FastCgiModule'; scriptProcessor = $cgi })
         Handlers = @{ "IIS:\Sites\$siteName" = @([pscustomobject]@{ name = 'Netarium-PHP'; path = '*.php'; modules = 'FastCgiModule'; scriptProcessor = $cgi }) }
         FastCgi = @([pscustomobject]@{ fullPath = $cgi })
         Operations = (New-Object 'System.Collections.Generic.List[string]')
         Prompts = 0; Answer = ''; FailCgiOnce = $false; FailPoolOnce = $false
+        Locks = 0; Drift = $false; DriftOnPrompt = $false
         Profiles = @()
     }
     return @{ Install = $install; Rollback = $rollback; Config = $config; Parent = $parent; Snapshot = $snapshot }
@@ -204,112 +219,74 @@ try {
     [void][IO.Directory]::CreateDirectory($release)
     $fixtureScript = Join-Path $release 'uninstall-iis.ps1'
     [IO.File]::Copy($sourceCommon, (Join-Path $release 'deployment-common.ps1'))
+    [IO.File]::Copy((Join-Path $repoRoot 'scripts/deployment-context.ps1'), (Join-Path $release 'deployment-context.ps1'))
     $source = [IO.File]::ReadAllText($sourceScript)
     $commonInclude = ". (Join-Path `$PSScriptRoot 'deployment-common.ps1')"
     if (-not $source.Contains($commonInclude)) { throw 'Cannot insert IIS test doubles after the common preflight definitions.' }
     [IO.File]::WriteAllText($fixtureScript, $source.Replace($commonInclude, $commonInclude + [Environment]::NewLine + $mockCommands))
 
-    # Stop at the admin preflight after the real entry point resolves its targets.
-    $inputScript = Join-Path $release 'uninstall-input.ps1'
-    $inputMock = @'
-function Assert-Administrator {
-    $global:netariumInputCaptured = [pscustomobject]@{
-        Root = (Get-Variable Root -Scope 1).Value
-        Rollback = (Get-Variable Rollback -Scope 1).Value
-        Name = (Get-Variable Name -Scope 1).Value
-        Pool = (Get-Variable Pool -Scope 1).Value
-    }
-    throw 'Input targets captured before IIS access.'
-}
-function Read-Host {
-    param([string]$Prompt)
-    $global:netariumInputPrompts.Add($Prompt)
-    return $global:netariumInputAnswers.Dequeue()
-}
-'@
-    [IO.File]::WriteAllText($inputScript, $source.Replace($commonInclude, $commonInclude + [Environment]::NewLine + $inputMock))
-    function Invoke-InputCase {
-        param([hashtable]$Parameters = @{})
-        $global:netariumInputCaptured = $null
-        $caught = $null
-        try { & $inputScript @Parameters | Out-Null } catch { $caught = $_.Exception.Message }
-        if ($caught -ne 'Input targets captured before IIS access.' -or $null -eq $global:netariumInputCaptured) {
-            throw "Uninstall did not reach the safe input preflight: $caught"
-        }
-        return $global:netariumInputCaptured
-    }
-    $global:netariumInputAnswers = New-Object 'System.Collections.Generic.Queue[string]'
-    $global:netariumInputPrompts = New-Object 'System.Collections.Generic.List[string]'
-    foreach ($answer in @('', '', '')) { $global:netariumInputAnswers.Enqueue($answer) }
-    $inputResult = Invoke-InputCase
-    Assert-Case 'Enter selects the standard installation, site, pool and derived rollback path' (
-        $inputResult.Root -eq 'C:\Netarium\app' -and
-        $inputResult.Name -eq 'Netarium' -and $inputResult.Pool -eq 'Netarium' -and
-        $inputResult.Rollback -eq 'C:\Netarium\app-rollback' -and
-        ($global:netariumInputPrompts -join '|') -eq 'InstallRoot [C:\Netarium\app]|SiteName [Netarium]|ApplicationPoolName [Netarium]')
-
-    $global:netariumInputPrompts.Clear()
-    $global:netariumInputAnswers.Enqueue('CustomPool')
-    $inputResult = Invoke-InputCase -Parameters @{ InstallRoot = 'C:\Custom\app'; SiteName = 'CustomSite' }
-    Assert-Case 'Explicit installation and site override defaults; pool prompt accepts a custom name' (
-        $inputResult.Root -eq 'C:\Custom\app' -and $inputResult.Name -eq 'CustomSite' -and
-        $inputResult.Pool -eq 'CustomPool' -and $inputResult.Rollback -eq 'C:\Custom\app-rollback' -and
-        ($global:netariumInputPrompts -join '|') -eq 'ApplicationPoolName [CustomSite]')
-
-    $global:netariumInputPrompts.Clear()
-    $inputResult = Invoke-InputCase -Parameters @{
-        InstallRoot = 'C:\Custom\app'; SiteName = 'CustomSite'
-        ApplicationPoolName = 'ExplicitPool'; RollbackRoot = 'C:\Snapshots'; NonInteractive = $true
-    }
-    Assert-Case 'NonInteractive uses every explicit target without prompting' (
-        $inputResult.Root -eq 'C:\Custom\app' -and $inputResult.Name -eq 'CustomSite' -and
-        $inputResult.Pool -eq 'ExplicitPool' -and $inputResult.Rollback -eq 'C:\Snapshots' -and
-        $global:netariumInputPrompts.Count -eq 0)
-    $global:netariumInputPrompts.Clear()
-    $global:netariumInputAnswers.Enqueue('Valid-Site')
-    $global:netariumInputAnswers.Enqueue('')
-    $inputResult = Invoke-InputCase -Parameters @{ InstallRoot = 'C:\Custom\app' }
-    Assert-Case 'Custom site input is accepted and becomes the pool default' (
-        $inputResult.Name -eq 'Valid-Site' -and $inputResult.Pool -eq 'Valid-Site' -and
-        ($global:netariumInputPrompts -join '|') -eq 'SiteName [Netarium]|ApplicationPoolName [Valid-Site]')
-
-    foreach ($invalid in @(
-        @{ Name = 'SiteName'; Parameters = @{ InstallRoot = 'C:\Custom\app'; ApplicationPoolName = 'ValidPool' } },
-        @{ Name = 'ApplicationPoolName'; Parameters = @{ InstallRoot = 'C:\Custom\app'; SiteName = 'ValidSite' } }
-    )) {
-        $global:netariumInputPrompts.Clear()
-        $global:netariumInputAnswers.Enqueue('Invalid/Name')
-        $global:netariumInputCaptured = $null
-        $caught = $null
-        $arguments = $invalid.Parameters
-        try { & $inputScript @arguments | Out-Null } catch { $caught = $_.Exception.Message }
-        Assert-Case "Invalid interactive $($invalid.Name) is rejected before IIS access" (
-            $caught -like '*Invalid/Name*' -and $caught -like "*$($invalid.Name)*" -and
-            $null -eq $global:netariumInputCaptured -and
-            $global:netariumInputPrompts.Count -eq 1)
-    }
-    $global:netariumInputPrompts.Clear()
-    $global:netariumInputCaptured = $null
+    $case = New-Case 'discovery-plan'
+    $global:netariumUninstallState.SiteRunning = $false
+    $plan = (& $fixtureScript -PlanOnly 6>&1) -join "`n"
+    Assert-Case 'Discovered stopped site preview shows scope without prompting or acquiring a lock' (
+        $plan.Contains('Remove: IIS site and its bindings.') -and $plan.Contains('Data, config/app.php and rollback snapshots will be retained.') -and
+        $global:netariumUninstallState.Operations.Count -eq 0 -and $global:netariumUninstallState.Locks -eq 0 -and
+        $global:netariumUninstallState.Prompts -eq 0 -and (Test-Path -LiteralPath $case.Config))
+    & $fixtureScript
+    Assert-Case 'Declining discovered uninstall leaves the site and data intact' (
+        $global:netariumUninstallState.Prompts -eq 1 -and $global:netariumUninstallState.Operations.Count -eq 0 -and
+        (Test-Path -LiteralPath $case.Config))
+    $global:netariumUninstallState.Drift = $true
     $caught = $null
-    try {
-        & $inputScript -InstallRoot 'C:\Custom\app' -SiteName 'Invalid/Name' -ApplicationPoolName ValidPool | Out-Null
-    } catch { $caught = $_.Exception.Message }
-    Assert-Case 'Invalid explicit site name is rejected before prompting or IIS access' (
-        $caught -like '*Invalid/Name*' -and $caught -like '*SiteName*' -and
-        $null -eq $global:netariumInputCaptured -and $global:netariumInputPrompts.Count -eq 0)
-    $global:netariumInputPrompts.Clear()
-    foreach ($missing in @(
-        @{ Parameters = @{ NonInteractive = $true }; Name = 'InstallRoot' },
-        @{ Parameters = @{ InstallRoot = 'C:\Custom\app'; NonInteractive = $true }; Name = 'SiteName' },
-        @{ Parameters = @{ InstallRoot = 'C:\Custom\app'; SiteName = 'CustomSite'; NonInteractive = $true }; Name = 'ApplicationPoolName' }
-    )) {
-        $caught = $null
-        $arguments = $missing.Parameters
-        try { & $inputScript @arguments | Out-Null } catch { $caught = $_.Exception.Message }
-        Assert-Case "NonInteractive rejects missing $($missing.Name) without prompting" (
-            $caught -like "*Missing required deployment parameter: -$($missing.Name)*" -and
-            $global:netariumInputPrompts.Count -eq 0)
+    try { & $fixtureScript -NonInteractive } catch { $caught = $_.Exception.Message }
+    Assert-Case 'Changed discovered site ID is rejected after the lock' (
+        $caught -like '*changed after discovery*' -and $global:netariumUninstallState.Operations.Count -eq 0)
+    $global:netariumUninstallState.Drift = $false
+    $caught = $null
+    try { & $fixtureScript -ApplicationPoolName 'WrongPool' -NonInteractive } catch { $caught = $_.Exception.Message }
+    Assert-Case 'Explicit pool mismatch does not remove a discovered target' (
+        $caught -like '*does not match*' -and $global:netariumUninstallState.Operations.Count -eq 0)
+    $externalArchive = Join-Path $case.Parent 'external.zip'
+    [IO.File]::WriteAllText($externalArchive, '')
+    & $fixtureScript -NonInteractive -RollbackRoot $case.Rollback
+    Assert-Case 'Discovered uninstall preserves data, snapshots and external backups by default' (
+        $global:netariumUninstallState.Sites.Count -eq 0 -and (Test-Path -LiteralPath $case.Config) -and
+        (Test-Path -LiteralPath $case.Snapshot) -and (Test-Path -LiteralPath $externalArchive) -and
+        (Test-Path -LiteralPath (Join-Path $case.Install 'data/private.db')))
+    $caught = $null
+    try { & $fixtureScript -NonInteractive } catch { $caught = $_.Exception.Message }
+    Assert-Case 'Absent sites require an explicit target for residual files' ($caught -like '*No Netarium installation*')
+    $prefixed = New-Case 'prefixed-names' '_Inventory' '.InventoryPool'
+    Invoke-Case $prefixed -WhatIf
+    & $fixtureScript -NonInteractive -RollbackRoot $prefixed.Rollback
+    Assert-Case 'Discovered prefixed IIS names can be removed and application data is retained' (
+        $global:netariumUninstallState.Sites.Count -eq 0 -and -not $global:netariumUninstallState.PoolExists -and
+        (Test-Path -LiteralPath $prefixed.Config))
+    $explicit = New-Case 'explicit-confirmed-drift'
+    $global:netariumUninstallState.Answer = 'REMOVE'
+    $global:netariumUninstallState.DriftOnPrompt = $true
+    Assert-Rejected 'Explicit complete uninstall rechecks site identity after REMOVE' $explicit 'changed after confirmation' @{ RemoveData = $true }
+    Assert-Case 'Explicit uninstall holds the shared lock and prompts only once' (
+        $global:netariumUninstallState.Locks -eq 1 -and $global:netariumUninstallState.Prompts -eq 1)
+    $case = New-Case 'overlapping-site'
+    $global:netariumUninstallState.Sites += [pscustomobject]@{
+        Name = 'OtherSite'; PhysicalPath = (Join-Path $case.Install 'public/other'); ApplicationPool = 'OtherPool'
     }
+    Assert-Rejected 'Another site using the removal tree blocks uninstall' $case '*overlaps the removal target*'
+    $case = New-Case 'overlapping-vdir'
+    $global:netariumUninstallState.Sites += [pscustomobject]@{
+        Name = 'OtherSite'; PhysicalPath = (Join-Path $sandbox 'other-site'); ApplicationPool = 'OtherPool'
+    }
+    $global:netariumUninstallState.Applications = @([pscustomobject]@{
+        Site = 'OtherSite'; Path = '/app'; ApplicationPool = 'OtherPool'; PhysicalPath = (Join-Path $sandbox 'other-app')
+    })
+    $global:netariumUninstallState.VirtualDirectories = @([pscustomobject]@{
+        Site = 'OtherSite'; Application = 'app'; PhysicalPath = (Join-Path $case.Install 'public/other')
+    })
+    Assert-Rejected 'Another site virtual directory under a child app blocks uninstall' $case '*overlaps the removal target*'
+    $caught = $null
+    try { & $fixtureScript -SiteName 'Invalid/Name' } catch { $caught = $_.Exception.Message }
+    Assert-Case 'Explicit invalid names are rejected before discovery' ($caught -like '*Invalid/Name*')
 
     Write-Host '=== Uninstall script behavior (isolated IIS and filesystem fixtures) ===' -ForegroundColor Cyan
     $case = New-Case 'dedicated'

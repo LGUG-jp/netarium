@@ -75,7 +75,7 @@ class CsvImportExportService
             return '';
         }
 
-        if (preg_match('/\A[=\-+@\t\r\n]/u', $value) === 1) {
+        if ($this->requiresCsvSpreadsheetSanitization($value)) {
             return "'" . $value;
         }
 
@@ -91,7 +91,7 @@ class CsvImportExportService
             return false;
         }
 
-        return preg_match('/\A[=\-+@\t\r\n]/u', $value) === 1;
+        return preg_match('/\A[\s\p{Cc}\p{Cf}]*[=\-+@\t\r\n]/u', $value) === 1;
     }
 
     /**
@@ -576,11 +576,14 @@ class CsvImportExportService
         return preg_replace('/\A[\s\p{Z}]+|[\s\p{Z}]+\z/u', '', $name) ?? $name;
     }
 
-    public function parseAndValidateDevicesCsvImport(string $filePath, int $maxRows): array
+    public function parseAndValidateDevicesCsvImport(string $filePath, int $maxRows, ?array $config = null): array
     {
         if (!is_file($filePath)) {
             throw new ApiException('CSV取込ファイルが見つかりません', 400);
         }
+
+        $maxDevices = max(1, (int)($config['max_devices'] ?? 10000));
+        $maxAdditionalIps = max(1, (int)($config['max_additional_ips_per_device'] ?? DeviceIpAddressRepository::MAX_PER_DEVICE));
 
         $stream = fopen($filePath, 'rb');
 
@@ -866,7 +869,7 @@ class CsvImportExportService
                         }
                     }
                     $record['additional_ips'] = DeviceIpAddressRepository::normalize(
-                        $additional, $record['ip'], 'additional_ips: ', array_column($existingAdditional, null, 'id')
+                        $additional, $record['ip'], 'additional_ips: ', array_column($existingAdditional, null, 'id'), $maxAdditionalIps
                     );
                     foreach ($record['additional_ips'] as &$address) {
                         if (isset($existingByIp[$address['ip']]) && $existingByIp[$address['ip']]['label'] === $address['label']) {
@@ -1136,6 +1139,24 @@ class CsvImportExportService
         }
         unset($row);
 
+        $projectedDeviceCount = count($devicesById);
+        foreach ($rows as &$row) {
+            if (($row['operation'] ?? '') !== 'insert' || $row['errors'] !== []) {
+                continue;
+            }
+            if ($projectedDeviceCount >= $maxDevices) {
+                $row['errors'][] = "機器は最大{$maxDevices}件まで登録できます";
+                $summary['insert']--;
+                $summary['error']++;
+                $row['operation'] = 'error';
+                $ownerKey = 'new:' . $row['line'];
+                unset($finalDevicesById[$ownerKey], $newDeviceRowKeys[$ownerKey]);
+                continue;
+            }
+            $projectedDeviceCount++;
+        }
+        unset($row);
+
         $duplicateFields = [
             'asset_number' => '管理番号',
             'serial_number' => 'シリアル番号',
@@ -1393,7 +1414,7 @@ class CsvImportExportService
         }
 
         $maxRows = max(1, (int)($config['max_device_csv_import_rows'] ?? 5000));
-        $parsed = $this->parseAndValidateDevicesCsvImport($temporaryPath, $maxRows);
+        $parsed = $this->parseAndValidateDevicesCsvImport($temporaryPath, $maxRows, $config);
 
         $directory = $this->prepareDeviceCsvImportDirectory($config);
         $ttlSeconds = max(60, (int)($config['device_csv_import_ttl_seconds'] ?? 600));
@@ -1524,6 +1545,12 @@ class CsvImportExportService
 
         try {
             $newRevision = $this->appMetaRepo->claimDataRevision($requestedRevision);
+            $maxDevices = max(1, (int)($config['max_devices'] ?? 10000));
+            $maxAdditionalIps = max(1, (int)($config['max_additional_ips_per_device'] ?? DeviceIpAddressRepository::MAX_PER_DEVICE));
+            $existingDeviceCount = (int)$this->db->query('SELECT COUNT(*) FROM devices')->fetchColumn();
+            if ($insertCount > 0 && $existingDeviceCount + $insertCount > $maxDevices) {
+                throw new ApiException("機器は最大{$maxDevices}件まで登録できます", 400);
+            }
             $reachabilityMonitor = new \Netarium\Services\Monitoring\PingReachabilityMonitor($this->db);
             $beforeReachability = $reachabilityMonitor->snapshot();
             $ipManagement = new IpManagementService($this->db);
@@ -1704,7 +1731,7 @@ class CsvImportExportService
                     $this->db->prepare('UPDATE devices SET ip_segment_id = ? WHERE id = ?')->execute([$record['ip_segment_id'], $id]);
                     $createMonitorStmt->execute([':id' => $id]);
                     if ($record['additional_ips'] !== []) {
-                        $addressRepo->saveForDevice($id, $record['additional_ips'], (string)$record['ip']);
+                        $addressRepo->saveForDevice($id, $record['additional_ips'], (string)$record['ip'], $maxAdditionalIps);
                     }
 
                     $afterCsvDeviceIds[] = $id;
@@ -1725,7 +1752,7 @@ class CsvImportExportService
                 $updateStmt->execute($params);
                 $this->db->prepare('UPDATE devices SET ip_segment_id = ? WHERE id = ?')->execute([$record['ip_segment_id'], $id]);
                 if (in_array('additional_ips', $row['changed_fields'], true)) {
-                    $addressRepo->saveForDevice($id, $record['additional_ips'], (string)$record['ip']);
+                    $addressRepo->saveForDevice($id, $record['additional_ips'], (string)$record['ip'], $maxAdditionalIps);
                 }
                 $afterCsvDeviceIds[] = $id;
 

@@ -252,6 +252,30 @@ class PingTest extends TestCase
         @unlink($dbPath);
     }
 
+    public function testPingInternalFailureHidesDetailsInResponseAndStoredStatus(): void
+    {
+        $db = new PDO('sqlite::memory:');
+        \Netarium\Core\Database::initialize($db);
+        $db->exec("INSERT INTO devices (id, name, type, ip) VALUES (1, 'テスト機器1', 'server', '10.0.0.1'), (2, 'テスト機器2', 'server', '10.0.0.2')");
+        $db->exec("INSERT OR REPLACE INTO app_meta (meta_key, meta_value) VALUES ('data_revision', '1')");
+        $service = new class($db) extends PingService {
+            public function pingHost(string $ip, int $timeoutMs, bool $restrictPrivateOnly): array
+            {
+                throw new \RuntimeException('synthetic internal diagnostic');
+            }
+        };
+        $result = $service->executePing([['id' => 1], ['id' => 2, 'ip' => '10.0.0.3'], ['id' => 999]], 1, Config::create());
+        $errors = array_column($result['results'], 'error');
+        $this->assertSame([
+            'Ping処理中に内部エラーが発生しました',
+            'Ping処理エラー: 機器情報が更新されています。画面を再読み込みしてください',
+            'Ping処理エラー: 対象機器が存在しません',
+        ], $errors);
+        $this->assertSame(['red', 'red', 'red'], array_column($result['results'], 'status'));
+        $this->assertSame(['failure', 'failure', 'failure'], array_column($result['results'], 'outcome'));
+        $this->assertSame($errors[0], $db->query('SELECT last_error FROM device_monitor_status WHERE device_id = 1')->fetchColumn());
+    }
+
     public function testWindowsOutputClassifiesTimeoutAndPreservesReasons(): void
     {
         $service = new PingService(new PDO('sqlite::memory:'));

@@ -15,7 +15,8 @@ class TransportSecurityTest extends TestCase
         $root = sys_get_temp_dir() . '/netarium_transport_' . bin2hex(random_bytes(8));
         mkdir($root . '/src/Core', 0700, true);
         mkdir($root . '/config', 0700);
-        foreach (['Config', 'TransportSecurity'] as $class) {
+        $classes = ['Config', 'Request', 'TransportSecurity'];
+        foreach ($classes as $class) {
             copy(dirname(__DIR__, 2) . '/src/Core/' . $class . '.php', $root . '/src/Core/' . $class . '.php');
         }
         try {
@@ -54,6 +55,8 @@ class TransportSecurityTest extends TestCase
                 [['127.0.0.1'], ['REMOTE_ADDR' => '127.0.0.2', 'HTTP_X_FORWARDED_PROTO' => 'https'], false],
                 [['127.0.0.1'], ['REMOTE_ADDR' => '127.0.0.1', 'HTTP_X_FORWARDED_PROTO' => 'https'], true],
                 [['::1'], ['REMOTE_ADDR' => '::1', 'HTTP_X_FORWARDED_PROTO' => 'https'], true],
+                [['::1'], ['REMOTE_ADDR' => '0:0:0:0:0:0:0:1', 'HTTP_X_FORWARDED_PROTO' => 'https'], true],
+                [['::ffff:127.0.0.1'], ['REMOTE_ADDR' => '::FFFF:127.0.0.1', 'HTTP_X_FORWARDED_PROTO' => 'https'], true],
                 [['127.0.0.1'], ['REMOTE_ADDR' => '127.0.0.1', 'HTTP_X_FORWARDED_PROTO' => 'http'], false],
                 [['127.0.0.1'], ['REMOTE_ADDR' => '127.0.0.1', 'HTTP_FORWARDED' => 'proto=https'], false],
                 [['127.0.0.1'], ['REMOTE_ADDR' => '127.0.0.1', 'HTTPS' => 'on', 'HTTP_X_FORWARDED_PROTO' => 'http'], false],
@@ -70,7 +73,7 @@ class TransportSecurityTest extends TestCase
             }
         } finally {
             unlink($root . '/config/app.php');
-            foreach (['Config', 'TransportSecurity'] as $class) unlink($root . '/src/Core/' . $class . '.php');
+            foreach ($classes as $class) unlink($root . '/src/Core/' . $class . '.php');
             rmdir($root . '/src/Core');
             rmdir($root . '/src');
             rmdir($root . '/config');
@@ -81,7 +84,8 @@ class TransportSecurityTest extends TestCase
     private function configurationProcess(string $root, array $config, array $server): array
     {
         file_put_contents($root . '/config/app.php', '<?php return ' . var_export($config, true) . ';');
-        $script = 'require $argv[1] . "/src/Core/Config.php"; require $argv[1] . "/src/Core/TransportSecurity.php";'
+        $script = 'require $argv[1] . "/src/Core/Config.php"; require $argv[1] . "/src/Core/Request.php";'
+            . 'require $argv[1] . "/src/Core/TransportSecurity.php";'
             . '$_SERVER = json_decode($argv[2], true); try { $config = \\Netarium\\Core\\Config::create();'
             . 'echo json_encode(["valid" => true, "config" => $config, "https" => \\Netarium\\Core\\TransportSecurity::isHttps()]);'
             . '} catch (RuntimeException $e) { echo json_encode(["valid" => false]); }';

@@ -691,6 +691,8 @@ export async function onLinkClick(link, { reveal = false } = {}) {
  * キャンバスクリック
  */
 export async function onCanvasClick(event) {
+    if (event?.target?.closest?.('.help-popover')) return;
+
     if (appState.suppressNextClick) {
         appState.suppressNextClick = false;
         return;

@@ -14,6 +14,11 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 $receivedToken = (string)($_POST['csrf_token'] ?? '');
 $expectedToken = (string)($_SESSION['csrf_token'] ?? '');
 
+if ($expectedToken === '' && wasSessionTimedOut()) {
+    header('Location: login.php');
+    exit;
+}
+
 if (
     $receivedToken === '' ||
     $expectedToken === '' ||

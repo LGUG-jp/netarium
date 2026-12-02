@@ -747,6 +747,11 @@ export function focusDashboard() {
 
 export async function refreshDashboard() {
     if (!isCurrentUserAdmin() || isDashboardLoading) return;
+    if (appState.authExpired) {
+        setDashboardLoadingState(false);
+        renderDashboard();
+        return;
+    }
     const refreshButton = document.getElementById('dashboard-refresh-btn');
     const dialog = getDashboardDialog();
     const restoreRefreshFocus = refreshButton && document.activeElement === refreshButton;
@@ -811,7 +816,7 @@ export function setDashboardLoadingState(
         );
 
     if (button) {
-        button.disabled = loading;
+        button.disabled = loading || Boolean(appState.authExpired);
         const label = document.getElementById('dashboard-refresh-label');
         if (label) label.textContent = loading ? '更新中...' : '更新';
     }
@@ -839,7 +844,8 @@ export function setDashboardLoadingState(
 }
 
 function renderDashboardIpSummary() {
-    const ready = ipSummaryState === 'ready';
+    const authExpired = Boolean(appState.authExpired);
+    const ready = !authExpired && ipSummaryState === 'ready';
     for (const key of ['address_spaces', 'ip_segments', 'registered_ips', 'unclassified_ips']) {
         const element = document.getElementById(`dashboard-ip-${key}-count`);
         if (element) element.textContent = ready ? String(ipSummary.summary[key]) : '—';
@@ -852,14 +858,15 @@ function renderDashboardIpSummary() {
     const openIpBtn = document.getElementById('dashboard-overlay')
         ?.querySelector('[data-dashboard-action="ip-management"]');
     if (openIpBtn) {
-        openIpBtn.disabled = isDashboardLoading || !isCurrentUserAdmin();
+        openIpBtn.disabled = isDashboardLoading || authExpired || !isCurrentUserAdmin();
     }
     const status = document.getElementById('dashboard-ip-status');
     if (!status) return;
     const stale = ready && (ipSummary.revision !== appState.dataRevision || appState.appStatus?.dirty);
     status.hidden = ready && !stale;
-    status.classList.toggle('is-warning', ipSummaryState === 'error');
-    if (ipSummaryState === 'loading') status.textContent = '保存済みDBから取得中...';
+    status.classList.toggle('is-warning', authExpired || ipSummaryState === 'error');
+    if (authExpired) status.textContent = 'ログインの有効期限が切れました。再ログインしてください。';
+    else if (ipSummaryState === 'loading') status.textContent = '保存済みDBから取得中...';
     else if (ipSummaryState === 'error') status.textContent = ipSummaryError || '取得できませんでした。「更新」で再取得してください。';
     else if (!ready) status.textContent = '未取得';
     else status.textContent = '画面データと差異がある可能性があります。';
@@ -877,14 +884,27 @@ async function refreshDashboardIpSummary() {
             method: 'GET', credentials: 'same-origin', cache: 'no-store',
             headers: { Accept: 'application/json' }
         });
-        if (response.status === 401 && typeof window.handleAuthExpired === 'function') {
-            window.handleAuthExpired();
+        if (response.status === 401) {
+            if (typeof window.handleAuthExpired === 'function') {
+                window.handleAuthExpired();
+            }
             ipSummary = null;
             ipSummaryState = 'error';
+            ipSummaryError = 'ログインの有効期限が切れました。再ログインしてください。';
             renderDashboardIpSummary();
             return;
         }
         const data = await response.json();
+        if (data?.login_required === true) {
+            if (typeof window.handleAuthExpired === 'function') {
+                window.handleAuthExpired();
+            }
+            ipSummary = null;
+            ipSummaryState = 'error';
+            ipSummaryError = 'ログインの有効期限が切れました。再ログインしてください。';
+            renderDashboardIpSummary();
+            return;
+        }
         if (isMaintenanceRejection(response, data, url)) {
             ipSummaryError = '保守作業中のためIP管理集計を取得できません。';
             throw new Error(ipSummaryError);

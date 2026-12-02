@@ -45,7 +45,7 @@ foreach ($assignment in $commonAst.FindAll({ $args[0] -is [System.Management.Aut
     Invoke-Expression $assignment.Extent.Text
 }
 foreach ($fn in $commonAst.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true)) {
-    if ($fn.Name -in @('ConvertTo-NetariumAbsolutePath', 'Copy-NetariumDirectoryContents', 'Assert-NetariumArgon2Runtime', 'Get-FileInventory', 'Assert-NetariumAppPoolIdentityIsolation', 'Get-NetariumAccountSid')) {
+    if ($fn.Name -in @('ConvertTo-NetariumAbsolutePath', 'Assert-NetariumNoReparsePoint', 'Copy-NetariumDirectoryContents', 'Assert-NetariumArgon2Runtime', 'Get-FileInventory', 'Assert-NetariumAppPoolIdentityIsolation', 'Get-NetariumAccountSid')) {
         Invoke-Expression $fn.Extent.Text
     }
 }
@@ -352,7 +352,7 @@ if ($phpCgiPath) {
     # 5. Get-NetariumSQLiteVersion with real CGI path
     Assert-Test -Name 'Get-NetariumSQLiteVersion retrieves SQLite version from PHP CGI' -Condition {
         $version = Get-NetariumSQLiteVersion -CgiPath $phpCgiPath
-        $version -ge [version]'3.51.3'
+        $version -ge [version]'3.54.1'
     }
 
     # 6. Assert-NetariumPhpRuntime with real environment
@@ -376,6 +376,7 @@ if ($phpCgiPath) {
     $mockDir = Join-Path ([IO.Path]::GetTempPath()) ('netarium-preflight-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $mockDir | Out-Null
     $mockCgi = Join-Path $mockDir 'php-cgi.cmd'
+    $previousPhpVersion = [Environment]::GetEnvironmentVariable('NETARIUM_TEST_PHP_VERSION', 'Process')
     $previousSqliteVersion = [Environment]::GetEnvironmentVariable('NETARIUM_TEST_SQLITE_VERSION', 'Process')
     $previousMissingExtension = [Environment]::GetEnvironmentVariable('NETARIUM_TEST_MISSING_EXTENSION', 'Process')
     try {
@@ -386,7 +387,7 @@ if "%~1"=="-m" goto modules
 if "%~1"=="-q" goto sqlite
 exit /b 1
 :version
-echo PHP 8.5.5
+if "%NETARIUM_TEST_PHP_VERSION%"=="" (echo PHP 8.5.13) else (echo PHP %NETARIUM_TEST_PHP_VERSION%)
 exit /b 0
 :modules
 echo pdo
@@ -404,6 +405,18 @@ exit /b 0
 echo %NETARIUM_TEST_SQLITE_VERSION%
 exit /b 0
 '@)
+        $env:NETARIUM_TEST_PHP_VERSION = '8.5.5'
+        $env:NETARIUM_TEST_SQLITE_VERSION = '3.54.1'
+        $env:NETARIUM_TEST_MISSING_EXTENSION = ''
+        Assert-Test -Name 'PHP version below 8.5.13 is rejected' -Condition {
+            try {
+                Assert-NetariumPhpRuntime -CgiPath $mockCgi -MinimumMemoryMiB 128 -MinimumExecutionSeconds 0
+                return $false
+            } catch {
+                return $_.Exception.Message -like '*PHP 8.5.13 or newer is required; found 8.5.5*'
+            }
+        }
+        $env:NETARIUM_TEST_PHP_VERSION = '8.5.13'
         $env:NETARIUM_TEST_SQLITE_VERSION = '3.50.0'
         $env:NETARIUM_TEST_MISSING_EXTENSION = ''
         Assert-Test -Name 'CGI SQLite version is used instead of a newer PATH CLI' -Condition {
@@ -414,7 +427,7 @@ exit /b 0
                 Assert-NetariumPhpRuntime -CgiPath $mockCgi -MinimumMemoryMiB 128 -MinimumExecutionSeconds 0
                 return $false
             } catch {
-                return $_.Exception.Message -like '*SQLite 3.51.3 or newer is required; found 3.50.0*'
+                return $_.Exception.Message -like '*SQLite 3.54.1 or newer is required; found 3.50.0*'
             }
         }
         foreach ($missingExtension in @('sqlite3', 'pdo_sqlite', 'mbstring')) {
@@ -429,6 +442,7 @@ exit /b 0
             }
         }
     } finally {
+        [Environment]::SetEnvironmentVariable('NETARIUM_TEST_PHP_VERSION', $previousPhpVersion, 'Process')
         [Environment]::SetEnvironmentVariable('NETARIUM_TEST_SQLITE_VERSION', $previousSqliteVersion, 'Process')
         [Environment]::SetEnvironmentVariable('NETARIUM_TEST_MISSING_EXTENSION', $previousMissingExtension, 'Process')
         Remove-Item -LiteralPath $mockDir -Recurse -Force
@@ -455,7 +469,7 @@ exit /b 0
             @{ Name = 'does not double-decode a literal entity directory'; Value = (Join-Path $logFixture 'A&amp;B\errors.log') }
         )) {
             # Quote the INI string as well as the cmd argument so PHP does not interpret & as an operator.
-            [IO.File]::WriteAllText($logCgi, "@echo off`r`n`"$phpCgiPath`" -d `"error_log='$($case.Value)'`" %*`r`n")
+            [IO.File]::WriteAllText($logCgi, "@echo off`r`n`"$phpCgiPath`" -d `"error_log='$($case.Value)'`" -d `"expose_php=Off`" -d `"display_errors=Off`" -d `"session.upload_progress.enabled=0`" %*`r`n")
             Assert-Test -Name "PHP log preflight $($case.Name)" -Condition {
                 try {
                     $runtime = Assert-NetariumPhpRuntime -CgiPath $logCgi -MinimumMemoryMiB 128 -MinimumExecutionSeconds 0
@@ -471,13 +485,29 @@ exit /b 0
             @{ Name = 'rejects one byte below 34M'; Upload = '32M'; Post = '35651583'; Error = '*post_max_size must be at least 34M*' }
         )) {
             $logPath = Join-Path $logFixture 'errors.log'
-            [IO.File]::WriteAllText($logCgi, "@echo off`r`n`"$phpCgiPath`" -d `"error_log=$logPath`" -d `"upload_max_filesize=$($case.Upload)`" -d `"post_max_size=$($case.Post)`" %*`r`n")
+            [IO.File]::WriteAllText($logCgi, "@echo off`r`n`"$phpCgiPath`" -d `"error_log=$logPath`" -d `"expose_php=Off`" -d `"display_errors=Off`" -d `"session.upload_progress.enabled=0`" -d `"upload_max_filesize=$($case.Upload)`" -d `"post_max_size=$($case.Post)`" %*`r`n")
             Assert-Test -Name "PHP runtime preflight $($case.Name)" -Condition {
                 try {
                     $runtime = Assert-NetariumPhpRuntime -CgiPath $logCgi -MinimumMemoryMiB 128 -MinimumExecutionSeconds 0
                     return -not $case.ContainsKey('Error') -and $runtime.UploadMaxFilesize -eq (ConvertFrom-NetariumPhpSize $case.Upload) -and $runtime.PostMaxSize -eq (ConvertFrom-NetariumPhpSize $case.Post)
                 } catch {
                     return $case.ContainsKey('Error') -and $_.Exception.Message -like $case.Error
+                }
+            }
+        }
+        foreach ($hardeningCase in @(
+            @{ Name = 'rejects expose_php=On'; Expose = 'On'; Display = 'Off'; Progress = '0'; Error = '*expose_php must be disabled*' }
+            @{ Name = 'rejects display_errors=On'; Expose = 'Off'; Display = 'On'; Progress = '0'; Error = '*display_errors must be disabled*' }
+            @{ Name = 'rejects session.upload_progress.enabled=1'; Expose = 'Off'; Display = 'Off'; Progress = '1'; Error = '*session.upload_progress.enabled must be disabled*' }
+        )) {
+            $logPath = Join-Path $logFixture 'errors.log'
+            [IO.File]::WriteAllText($logCgi, "@echo off`r`n`"$phpCgiPath`" -d `"error_log=$logPath`" -d `"expose_php=$($hardeningCase.Expose)`" -d `"display_errors=$($hardeningCase.Display)`" -d `"session.upload_progress.enabled=$($hardeningCase.Progress)`" %*`r`n")
+            Assert-Test -Name "PHP hardening preflight $($hardeningCase.Name)" -Condition {
+                try {
+                    Assert-NetariumPhpRuntime -CgiPath $logCgi -MinimumMemoryMiB 128 -MinimumExecutionSeconds 0 | Out-Null
+                    return $false
+                } catch {
+                    return $_.Exception.Message -like $hardeningCase.Error
                 }
             }
         }
@@ -746,6 +776,10 @@ Assert-Test -Name 'Binding verification URLs use scheme, FQDN and nondefault por
 Reset-TestSite -Existing -Bindings @((New-TestBinding -Protocol https -Information '*:8443:existing.example.test' -CertificateHash 'OLDHASH' -SslFlags 1))
 Assert-Test -Name 'Existing HTTPS binding provides a usable verification URL' -Condition {
     (Get-NetariumExistingVerificationUrl -SiteName 'NetariumTest') -eq 'https://existing.example.test:8443/'
+}
+
+Assert-Test -Name 'Explicit hostless HTTP setup retains the localhost default' -Condition {
+    (Resolve-NetariumVerificationUrl -Protocol http -Port 80 -SiteName 'NetariumTest') -eq 'http://localhost/'
 }
 
 Assert-Test -Name 'Explicit verification URL overrides the derived HTTPS endpoint' -Condition {
