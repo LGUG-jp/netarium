@@ -216,6 +216,10 @@ test('連続変更では古い画像準備完了で印刷可能にせず、最�
     assert.equal(dom.get('print-sheet-container').children[0].classList.contains('print-portrait'), true);
     await dom.get('print-execute').dispatch('click');
     assert.equal(dom.printCalls(), 1);
+
+    orientations[2].value = 'unexpected';
+    await orientations[2].dispatch('change');
+    assert.equal(dom.get('print-page-style').textContent, '@page { size: portrait; margin: 0; }');
 });
 
 test('印刷DOMは共通系統のsnapshot色だけを使い、hover・選択の強調を含めない', async t => {

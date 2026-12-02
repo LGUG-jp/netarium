@@ -57,6 +57,66 @@ class LoadSaveTest extends TestCase
         }
     }
 
+    public function testWholeSaveUsesConfiguredAdditionalIpLimitWhenWriting(): void
+    {
+        $server = new \Netarium\Tests\TestServer();
+        $db = null;
+        try {
+            $server->start();
+            $client = new TestHttpClient($server->getBaseUrl());
+            $this->assertTrue($client->login('admin', 'admin123'));
+            $input = $client->get('/api.php?action=load')->assertOk()->getJson();
+            $deviceId = $input['devices'][0]['id'];
+            $ips = array_map(static fn(int $i): string => "192.0.2.{$i}", range(1, 103));
+            $input['devices'][0]['additional_ips'] = array_map(static fn(string $ip): array => ['ip' => $ip], $ips);
+            $db = new \PDO('sqlite:' . $server->getDbPath());
+            (new \Netarium\Services\Topology\TopologyService($db))->save($input, [
+                'max_additional_ips_per_device' => 103,
+                'floor_plan_directory' => $server->getTempDir() . '/uploads/floorplans',
+            ]);
+            $current = $client->get('/api.php?action=load')->assertOk()->getJson();
+            $this->assertSame($ips, array_column(array_column($current['devices'], null, 'id')[$deviceId]['additional_ips'], 'ip'));
+
+            $load = static fn(): array => $client->get('/api.php?action=load')->assertOk()->getJson();
+            foreach ([false, true] as $partial) {
+                $save = static function (array $snapshot) use ($client, $partial, $deviceId) {
+                    if (!$partial) {
+                        return $client->postJson('/api.php?action=save', $snapshot);
+                    }
+                    $device = $snapshot['devices'][0];
+                    return $client->postJson('/api.php?action=save_resources', [
+                        'devices' => [['operation' => 'update', 'id' => $deviceId,
+                            'expected_revision' => $device['resource_revision'], 'device' => $device]],
+                        'views' => [],
+                    ]);
+                };
+                $current = $load();
+                $current['devices'][0]['name'] = $partial ? 'Partial legacy update' : 'Whole legacy update';
+                unset($current['devices'][0]['additional_ips']);
+                $save($current)->assertOk();
+                $current = $load();
+                $this->assertSame($partial ? 'Partial legacy update' : 'Whole legacy update', $current['devices'][0]['name']);
+                $this->assertSame($ips, array_column($current['devices'][0]['additional_ips'], 'ip'));
+
+                array_pop($current['devices'][0]['additional_ips']);
+                array_pop($ips);
+                $save($current)->assertOk();
+                $current = $load();
+                $this->assertSame($ips, array_column($current['devices'][0]['additional_ips'], 'ip'));
+                $growth = $current;
+                $growth['devices'][0]['additional_ips'][] = ['ip' => '192.0.2.240'];
+                $remaining = count($ips);
+                $save($growth)->assertError(400, "設定上限の100件を超えています。現在の{$remaining}件より増やせません");
+                $after = $load();
+                $this->assertSame($current['revision'], $after['revision']);
+                $this->assertSame($current['devices'][0]['additional_ips'], $after['devices'][0]['additional_ips']);
+            }
+        } finally {
+            $db = null;
+            $server->stop();
+        }
+    }
+
     public function testWholeSaveChecksNewRackPairAfterResolvingViewFloors(): void
     {
         $server = new \Netarium\Tests\TestServer();

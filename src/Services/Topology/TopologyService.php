@@ -156,6 +156,19 @@ class TopologyService
             throw new ApiException('他の利用者または別画面でデータが更新されています。再読み込みしてください', 409);
         }
 
+        // Full snapshots carry every resource; incremental saves enforce net growth separately.
+        $views = $input['views'] ?? null;
+        $devices = $input['devices'] ?? null;
+        $maxViews = max(1, (int)($config['max_views'] ?? 100));
+        $maxDevices = max(1, (int)($config['max_devices'] ?? 10000));
+        if (is_array($views) && count($views) > $maxViews) {
+            throw new ApiException("ビューは最大{$maxViews}件まで登録できます", 400);
+        }
+        if (is_array($devices) && count($devices) > $maxDevices) {
+            throw new ApiException("機器は最大{$maxDevices}件まで登録できます", 400);
+        }
+        $maxAdditionalIps = max(1, (int)($config['max_additional_ips_per_device'] ?? DeviceIpAddressRepository::MAX_PER_DEVICE));
+
         [$normalizedViews, $normalizedDevices, $normalizedPlacements, $normalizedRoutes, $viewIds, $deviceIds, $normalizedNotes, $normalizedSettings, $normalizedMounts, $normalizedShelves, $normalizedShelfDevices, $normalizedFloorRacks] =
             $this->normalizeTopology($input, $config);
         $newRevision = $requestedRevision + 1;
@@ -201,10 +214,16 @@ class TopologyService
             $existingViews = $this->viewRepo->getAll();
             $existingMembership = array_column($existingViews, 'floor_id', 'id');
             $existingViewsById = array_column($existingViews, null, 'id');
-            $inputViews = array_column($input['views'], null, 'id');
+            $inputViews = [];
+            foreach ($input['views'] as $inputView) {
+                $inputViews[ResourceId::parse($inputView['id'] ?? null, 'ビューID')] = $inputView;
+            }
             $floors = array_fill_keys($this->db->query('SELECT id FROM floors')->fetchAll(PDO::FETCH_COLUMN), true);
             $existingDevices = array_column($this->deviceRepo->getAllWithStatus(), null, 'id');
-            $inputDevices = array_column($input['devices'], null, 'id');
+            $inputDevices = [];
+            foreach ($input['devices'] as $inputDevice) {
+                $inputDevices[ResourceId::parse($inputDevice['id'] ?? null, '機器ID')] = $inputDevice;
+            }
             foreach ($normalizedDevices as &$device) {
                 foreach (['floor_id', 'facility', 'floor'] as $field) {
                     if (!array_key_exists($field, $inputDevices[$device['id']])) {
@@ -540,7 +559,7 @@ class TopologyService
                     ':ip_segment_id' => $device['ip_segment_id'],
                 ]);
                 (new DeviceIpAddressRepository($this->db))->saveForDevice(
-                    $device['id'], $device['additional_ips'] ?? null, $device['ip']
+                    $device['id'], $device['additional_ips'] ?? null, $device['ip'], $maxAdditionalIps
                 );
             }
 
@@ -681,7 +700,8 @@ class TopologyService
             if ($e instanceof PDOException && Database::isBusy($e)) {
                 throw new ApiException(
                     '現在、別の保存処理が実行されています。少し待ってから再度保存してください',
-                    409
+                    409,
+                    ['reason' => 'operation_busy']
                 );
             }
 
@@ -731,15 +751,12 @@ class TopologyService
             throw new ApiException('placementsが配列ではありません', 400);
         }
 
-        $maxViews = max(1, (int)($config['max_views'] ?? 100));
+        $maxAdditionalIps = max(1, (int)($config['max_additional_ips_per_device'] ?? DeviceIpAddressRepository::MAX_PER_DEVICE));
+        $maxNotesPerView = max(1, (int)($config['max_canvas_notes_per_view'] ?? 500));
         $maxPlacementsPerView = max(1, (int)($config['max_placements_per_view'] ?? 2000));
 
         if (count($views) < 1) {
             throw new ApiException('ビューを最低1件登録してください', 400);
-        }
-
-        if (count($views) > $maxViews) {
-            throw new ApiException("ビューは最大{$maxViews}件まで登録できます", 400);
         }
 
         $allowedViewTypes = ['topology', 'floor', 'rack'];
@@ -780,7 +797,11 @@ class TopologyService
                 throw new ApiException("ビュー名「{$name}」が重複しています", 400);
             }
 
-            $viewType = (string)($view['view_type'] ?? 'topology');
+            $rawViewType = $view['view_type'] ?? 'topology';
+            if (!is_string($rawViewType)) {
+                throw new ApiException("ビューID {$id}: 種別が不正です", 400);
+            }
+            $viewType = $rawViewType;
 
             if (!in_array($viewType, $allowedViewTypes, true)) {
                 throw new ApiException("ビューID {$id}: 種別が不正です", 400);
@@ -789,6 +810,10 @@ class TopologyService
             $showConnections = array_key_exists('show_connections', $view) ? $view['show_connections'] : 1;
             if (!in_array($showConnections, [0, 1], true)) {
                 throw new ApiException("ビューID {$id}: show_connectionsは0または1を指定してください", 400);
+            }
+            $rawSortOrder = $view['sort_order'] ?? 0;
+            if (is_array($rawSortOrder) || is_object($rawSortOrder) || is_bool($rawSortOrder) || !is_numeric($rawSortOrder)) {
+                throw new ApiException("ビューID {$id}: sort_orderが不正です", 400);
             }
             $viewIds[$id] = $viewType;
             $viewNames[$nameKey] = true;
@@ -800,7 +825,7 @@ class TopologyService
                 'floor' => DeviceFields::legacyLocation($view['floor'] ?? '', 50),
                 'view_type' => $viewType,
                 'floor_id' => BuildingHierarchyService::normalizeFloorId($view['floor_id'] ?? null, $floorIds),
-                'sort_order' => (int)($view['sort_order'] ?? 0),
+                'sort_order' => (int)$rawSortOrder,
                 'memo' => Request::normalizeLedgerText($view['memo'] ?? '', 1000),
                 'show_connections' => $showConnections,
             ];
@@ -827,13 +852,21 @@ class TopologyService
                 throw new ApiException("機器ID {$id}: 名称を入力してください", 400);
             }
 
-            $type = (string)($device['type'] ?? 'other');
+            $rawType = $device['type'] ?? 'other';
+            if (!is_string($rawType)) {
+                throw new ApiException("機器ID {$id}: 種別が不正です", 400);
+            }
+            $type = $rawType;
 
             if (!in_array($type, $allowedDeviceTypes, true)) {
                 $type = 'other';
             }
 
-            $ip = trim((string)($device['ip'] ?? ''));
+            $rawIp = $device['ip'] ?? '';
+            if (!is_string($rawIp)) {
+                throw new ApiException("機器ID {$id}: IPアドレスの形式が不正です", 400);
+            }
+            $ip = trim($rawIp);
 
             if ($ip !== '' && !filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
                 throw new ApiException("機器ID {$id}: IPアドレスの形式が不正です", 400);
@@ -891,7 +924,8 @@ class TopologyService
             $device = &$normalizedDevices[$index];
             $device['additional_ips'] = DeviceIpAddressRepository::normalize(
                 $device['additional_ips'], $device['ip'], "機器ID {$id}: ",
-                array_column($existingAdditional[$id] ?? [], null, 'id')
+                array_column($existingAdditional[$id] ?? [], null, 'id'),
+                $maxAdditionalIps
             );
             unset($device);
         }
@@ -986,6 +1020,13 @@ class TopologyService
             ];
         }
         $normalizedNotes = CanvasNote::normalizeRows($input['canvas_notes'] ?? null, $viewIds);
+        $noteCountsByView = [];
+        foreach ($normalizedNotes as $note) {
+            $noteCountsByView[$note['view_id']] = ($noteCountsByView[$note['view_id']] ?? 0) + 1;
+            if ($noteCountsByView[$note['view_id']] > $maxNotesPerView) {
+                throw new ApiException("ビューID {$note['view_id']}のメモ数が上限{$maxNotesPerView}件を超えています", 400);
+            }
+        }
         $settings = $input['rack_settings'] ?? [];
         $mounts = $input['rack_mounts'] ?? [];
         $shelves = array_key_exists('rack_shelves', $input) ? $input['rack_shelves'] : [];
@@ -999,7 +1040,20 @@ class TopologyService
         [$normalizedSettings, $normalizedMounts, $normalizedShelves, $normalizedShelfDevices] =
             RackLayout::validate($settings, $mounts, $normalizedViews, $normalizedDevices, $shelves, $shelfDevices, true);
         $rackIds = array_fill_keys(array_column($normalizedSettings, 'view_id'), true);
-        foreach (array_merge($normalizedPlacements, $input['floor_plans'] ?? []) as $row) {
+        $floorPlansInput = array_key_exists('floor_plans', $input) ? $input['floor_plans'] : [];
+        if (!is_array($floorPlansInput)) {
+            throw new ApiException('floor_plansは配列で指定してください', 400);
+        }
+        foreach ($floorPlansInput as $fpRow) {
+            if (!is_array($fpRow) || !array_key_exists('view_id', $fpRow)) {
+                throw new ApiException('floor_plansのデータ形式が不正です', 400);
+            }
+            $fpViewId = ResourceId::parse($fpRow['view_id'], 'view_id');
+            if (isset($rackIds[$fpViewId])) {
+                throw new ApiException('ラックにはXY配置・図面を保存できません', 400);
+            }
+        }
+        foreach ($normalizedPlacements as $row) {
             if (isset($rackIds[$row['view_id']])) {
                 throw new ApiException('ラックにはXY配置・図面を保存できません', 400);
             }

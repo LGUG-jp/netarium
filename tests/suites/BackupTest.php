@@ -263,7 +263,7 @@ class BackupTest extends TestCase
         });
     }
 
-    private function runRestorePrune(string $storageDirectory): int
+    private function runRestorePrune(string $storageDirectory, ?string &$stderr = null): int
     {
         $process = proc_open([
             PHP_BINARY, dirname(__DIR__, 2) . '/scripts/prune-restore-previews.php',
@@ -272,10 +272,88 @@ class BackupTest extends TestCase
         $this->assertTrue(is_resource($process));
         fclose($pipes[0]);
         stream_get_contents($pipes[1]);
-        stream_get_contents($pipes[2]);
+        $stderr = (string)stream_get_contents($pipes[2]);
         fclose($pipes[1]);
         fclose($pipes[2]);
         return proc_close($process);
+    }
+
+    public function testRestorePruneRejectsUnsafePathsAndDoesNotFollowWorkspaceLinks(): void
+    {
+        $base = sys_get_temp_dir() . '/netarium_prune_links_' . bin2hex(random_bytes(8));
+        mkdir($base, 0700);
+        try {
+            $storage = $base . '/cli-storage';
+            $root = $storage . '/temp/backup-restore';
+            $outside = $base . '/outside';
+            mkdir($outside, 0700);
+            file_put_contents($outside . '/keep', 'fixture outside the work area');
+            $windows = PHP_OS_FAMILY === 'Windows';
+            foreach (['relative', $base . '/../outside', $windows ? 'C:/./' : '/./'] as $invalid) {
+                $this->assertSame(1, $this->runRestorePrune($invalid));
+            }
+            if ($windows) {
+                foreach (['//example.test/share/', '//example.test/s/'] as $uncRoot) {
+                    $stderr = '';
+                    $this->assertSame(1, $this->runRestorePrune($uncRoot, $stderr));
+                    $this->assertStringContains('ルートディレクトリは指定できません', $stderr);
+                }
+            }
+
+            $makeLink = static function (string $link, string $target) use ($windows): bool {
+                if (!$windows) {
+                    return symlink($target, $link);
+                }
+                exec('cmd /c mklink /J ' . escapeshellarg(str_replace('/', '\\', $link))
+                    . ' ' . escapeshellarg(str_replace('/', '\\', $target)), $output, $exitCode);
+                return $exitCode === 0;
+            };
+            $removeLink = static function (string $link) use ($windows): void {
+                $windows ? @rmdir($link) : @unlink($link);
+            };
+            mkdir($storage . '/temp', 0700, true);
+            $fileLink = $root . '/.workspace.lock';
+            $nestedLink = $root . '/' . hash('sha256', 'expired-with-link') . '/linked';
+            try {
+                $this->assertTrue($makeLink($root, $outside));
+                $this->assertSame(1, $this->runRestorePrune($storage));
+                $this->assertFalse(file_exists($storage . '/temp/operation.lock'));
+                $removeLink($root);
+                mkdir(dirname($nestedLink), 0700, true);
+                $this->assertTrue($makeLink($fileLink, $outside));
+                $this->assertSame(1, $this->runRestorePrune($storage));
+                $this->assertFalse(file_exists($storage . '/temp/operation.lock'));
+                $removeLink($fileLink);
+                $operationLock = $storage . '/temp/operation.lock';
+                try {
+                    $this->assertTrue($makeLink($operationLock, $outside));
+                    $this->assertSame(1, $this->runRestorePrune($storage));
+                    $this->assertFalse(file_exists($fileLink));
+                } finally {
+                    $removeLink($operationLock);
+                }
+
+                $expired = $root . '/' . hash('sha256', 'expired');
+                mkdir($expired, 0700);
+                file_put_contents($expired . '/workspace.json', json_encode(['user_id' => '1', 'expires_at' => time() - 1]));
+                $this->assertSame(0, $this->runRestorePrune($storage));
+                $this->assertFalse(is_dir($expired));
+
+                $this->assertTrue($makeLink($nestedLink, $outside));
+                file_put_contents(dirname($nestedLink) . '/workspace.json', json_encode(['user_id' => '1', 'expires_at' => time() - 1]));
+                $this->assertSame($windows ? 1 : 0, $this->runRestorePrune($storage));
+                $this->assertSame('fixture outside the work area', file_get_contents($outside . '/keep'));
+            } finally {
+                // ネイティブのリンクだけを外してから、隔離領域の通常清掃に戻す。
+                foreach ([$nestedLink, $fileLink, $root] as $link) {
+                    if (@readlink($link) !== false) {
+                        $removeLink($link);
+                    }
+                }
+            }
+        } finally {
+            $this->removeTreeRecursive($base);
+        }
     }
 
     public function testRestorePreviewCliPrunesWithoutDatabaseAndPreservesValidWorkspace(): void
@@ -4074,6 +4152,29 @@ class BackupTest extends TestCase
                     (int)$manifest['schema_version']
                 );
             });
+        });
+    }
+
+    public function testWebBackupPreviewRejectsNegativeCoordinatesAndNocaseViewDuplicates(): void
+    {
+        $this->withIdBoundaryFixture(function (string $path, \PDO $db): void {
+            foreach (['neg-device-x', 'neg-placement-y', 'nocase-view-dup'] as $fault) {
+                $bad = $path . '.' . $fault;
+                copy($path, $bad);
+                $this->rewriteBackupZip($bad, static function (array &$doc) use ($fault): void {
+                    if ($fault === 'neg-device-x') {
+                        $doc['tables']['devices'][0]['x'] = -1;
+                    } elseif ($fault === 'neg-placement-y') {
+                        $doc['tables']['device_placements'][0]['y'] = -0.5;
+                    } elseif ($fault === 'nocase-view-dup') {
+                        $doc['tables']['views'][1]['name'] = strtoupper((string)$doc['tables']['views'][0]['name']);
+                        if ($doc['tables']['views'][1]['name'] === $doc['tables']['views'][0]['name']) {
+                            $doc['tables']['views'][1]['name'] = strtolower((string)$doc['tables']['views'][0]['name']);
+                        }
+                    }
+                });
+                $this->previewIdBackup($bad, 400);
+            }
         });
     }
 }

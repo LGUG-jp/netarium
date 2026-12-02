@@ -622,6 +622,7 @@ class FloorPlanTest extends TestCase
 
             $shaAfter = $db->query('SELECT sha256 FROM view_floor_plans WHERE view_id = 2')->fetchColumn();
             $this->assertSame($shaBefore, $shaAfter);
+            $this->assertSame([], glob($server->getTempDir() . '/uploads/floorplans/.tmp-*') ?: []);
         } finally {
             if ($tempPng !== null) {
                 @unlink($tempPng);

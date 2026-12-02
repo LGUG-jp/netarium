@@ -229,6 +229,7 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: var(--space-2);
     margin-bottom: var(--space-2);
 }
 
@@ -239,6 +240,13 @@
     font-size: 16px;
     font-weight: 700;
     color: var(--text-main);
+}
+
+.palette-place-header-actions {
+    display: flex;
+    align-items: center;
+    flex-shrink: 0;
+    gap: var(--space-1);
 }
 
 .placement-mode-badge {
@@ -252,14 +260,18 @@
 
 .palette-place-tabs {
     display: flex;
+    flex-shrink: 0;
     gap: 4px;
+    padding: var(--space-1);
+    overflow-x: auto;
+    scroll-padding-inline: var(--space-1);
     border-bottom: 1px solid var(--border-light);
     margin-bottom: var(--space-3);
 }
 
 .palette-place-tab {
-    flex: 1;
-    padding: 6px 12px;
+    flex: 1 0 auto;
+    padding: 6px var(--space-2);
     font-size: 13px;
     font-weight: 600;
     color: var(--text-muted);
@@ -268,6 +280,7 @@
     border-bottom: 2px solid transparent;
     cursor: pointer;
     text-align: center;
+    white-space: nowrap;
     transition: color 0.15s, border-color 0.15s;
 }
 
@@ -1057,6 +1070,7 @@ body.placement-mode #canvas {
     white-space: nowrap;
 }
 
+.palette-place-header-actions > .btn,
 .wiring-header .wiring-header-action {
     min-height: 32px;
     padding: 0 var(--space-1);

@@ -18,6 +18,7 @@ import { updateLengthFeedback, updateFormLengthFeedback } from './length-feedbac
 import { bindLocationSuggestion } from './location-suggestions.js';
 import { populateFloorSelect, viewHierarchyPath } from '../core/building-hierarchy.js';
 import { createDeviceTypePicker, closeDeviceTypePicker } from './device-type-picker.js';
+import { closeHelpPopover } from './help-popover.js';
 import { clearShareLinkFallback, copyShareLink } from './share-link.js';
 import {
     closeToolbarMenu,
@@ -583,7 +584,10 @@ export function openPanel(device) {
 
 function populatePanelForm(device, panel) {
     closeToolbarMenu();
-    if (appState.editingDeviceId !== Number(device.id)) panelTargetGeneration++;
+    if (appState.editingDeviceId !== Number(device.id)) {
+        panelTargetGeneration++;
+        closeHelpPopover({ triggerId: 'p-ping-help-btn' });
+    }
     appState.editingDeviceId = Number(device.id);
     device = getDeviceDraft('panel', device.id) || device;
     panel.classList.remove('hidden');
@@ -899,6 +903,7 @@ export function closePanel() {
 
 function finishClosePanel(panel) {
     panelTargetGeneration++;
+    closeHelpPopover({ triggerId: 'p-ping-help-btn' });
     closeDeviceTypePicker();
     discardDeviceDraft('panel', appState.editingDeviceId);
     clearAllPanelErrors();
@@ -1073,6 +1078,9 @@ function openLinkTarget(linkId, group) {
     const finish = () => {
         const link = getCommonLink(linkId);
         if (linkId != null && !link) return false;
+        if (appState.editingLinkId !== linkId || appState.editingLinkGroupKey !== (group?.display_key ?? null)) {
+            closeHelpPopover({ triggerId: 'lp-route-help-btn' });
+        }
         appState.editingLinkGroupKey = group?.display_key ?? null;
         if (link) populateLinkPanelForm(link, panel, group);
         else {
@@ -1488,6 +1496,7 @@ export function closeLinkPanel() {
 
 function finishCloseLinkPanel(panel) {
     const wasSelected = appState.editingLinkId != null || appState.editingLinkGroupKey != null;
+    closeHelpPopover({ triggerId: 'lp-route-help-btn' });
     closeLinkSystemPicker();
     clearAllLinkPanelErrors();
     panel.classList.add('hidden');

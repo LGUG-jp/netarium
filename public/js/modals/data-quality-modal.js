@@ -32,6 +32,7 @@ import {
 } from '../ui/toast.js';
 import { closeBuildingView, getOpenBuildingId } from '../ui/building-view.js';
 import { openWorkspaceNavigation } from '../ui/workspace-navigation.js';
+import { closeHelpPopover } from '../ui/help-popover.js';
 import {
     getTopModalContainer,
     registerModalClose,
@@ -401,6 +402,15 @@ async function fetchDataQuality() {
         );
     }
 
+    if (data?.login_required === true) {
+        if (typeof window.handleAuthExpired === 'function') {
+            window.handleAuthExpired();
+        }
+        const error = new Error('認証の有効期限が切れました');
+        error.status = 401;
+        throw error;
+    }
+
     if (isMaintenanceRejection(response, data, url)) {
         const error = new Error('保守作業中のためデータ品質診断を実行できません。保守終了後に再試行してください');
         error.status = response.status;
@@ -518,6 +528,7 @@ export function closeDataQuality() {
         return;
     }
 
+    closeHelpPopover({ triggerId: 'data-quality-help-btn' });
     overlay.hidden = true;
     registerModalClose('data_quality');
 }
@@ -530,6 +541,7 @@ export function hideDataQualityForNavigation() {
             'data-quality-overlay'
         );
 
+    closeHelpPopover({ triggerId: 'data-quality-help-btn' });
     if (overlay) {
         overlay.hidden = true;
     }

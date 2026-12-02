@@ -1145,4 +1145,117 @@ class AuthTest extends TestCase
             'Rate limit should remain after changing sessions'
         );
     }
+
+    public function testPutMethodRejected405UserIdRequiresStrictIntAndRecoverPasswordFileBounded(): void
+    {
+        $put = $this->client->request('PUT', '/api.php?action=load')->assertStatus(405);
+        $this->assertSame('GET, POST', $put->getHeader('Allow'));
+
+        $this->client->postJson('/api.php?action=update_user', ['id' => '1abc', 'role' => 'viewer', 'is_active' => true])->assertError(400);
+        $this->client->postJson('/api.php?action=delete_user', ['id' => ['1']])->assertError(400);
+        $this->client->postJson('/api.php?action=restore_user', ['id' => true])->assertError(400);
+        $this->client->postJson('/api.php?action=reset_user_password', ['id' => 0, 'password' => 'StrongPass#495!', 'password_confirm' => 'StrongPass#495!'])->assertError(400);
+
+        $tmp = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'netarium_recover_limit_' . bin2hex(random_bytes(6));
+        mkdir($tmp, 0700, true);
+        $dbFile = $tmp . DIRECTORY_SEPARATOR . 'data.sqlite';
+        $bigPw = $tmp . DIRECTORY_SEPARATOR . 'big.txt';
+        file_put_contents($bigPw, str_repeat('A', 65537));
+        try {
+            $db = new \PDO('sqlite:' . $dbFile);
+            \Netarium\Core\Database::initialize($db);
+            $db = null;
+            $out = [];
+            $code = 0;
+            exec(
+                escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(dirname(__DIR__, 2) . '/scripts/recover-admin.php')
+                . ' --db=' . escapeshellarg($dbFile)
+                . ' --username=recover495'
+                . ' --password-file=' . escapeshellarg($bigPw) . ' 2>&1',
+                $out,
+                $code
+            );
+            $this->assertSame(1, $code);
+            $this->assertStringContains('上限 64 KiB', implode("\n", $out));
+        } finally {
+            @unlink($bigPw);
+            @unlink($dbFile);
+            @unlink($dbFile . '-wal');
+            @unlink($dbFile . '-shm');
+            @rmdir($tmp);
+        }
+    }
+
+    public function testTimedOutLogoutRedirectsWithoutInvalidCsrfAudit(): void
+    {
+        $server = new \Netarium\Tests\TestServer();
+        $server->start();
+        try {
+            $client = new TestHttpClient($server->getBaseUrl());
+            $this->assertTrue($client->login('admin', 'admin123'));
+            $csrf = $client->getCsrfToken();
+
+            $sessions = glob($server->getTempDir() . DIRECTORY_SEPARATOR . 'sessions' . DIRECTORY_SEPARATOR . 'sess_*') ?: [];
+            $this->assertCount(1, $sessions);
+            $content = (string)file_get_contents($sessions[0]);
+            $updated = preg_replace('/last_activity\|i:\d+;/', 'last_activity|i:' . (time() - 3601) . ';', $content);
+            $this->assertTrue(is_string($updated));
+            file_put_contents($sessions[0], $updated);
+
+            $logout = $client->postForm('/logout.php', ['csrf_token' => $csrf])->assertStatus(302);
+            $this->assertSame('login.php', $logout->getHeader('Location'));
+
+            $auditFiles = glob($server->getTempDir() . DIRECTORY_SEPARATOR . 'logs' . DIRECTORY_SEPARATOR . 'audit' . DIRECTORY_SEPARATOR . 'audit-*.log') ?: [];
+            $auditText = '';
+            foreach ($auditFiles as $file) {
+                $auditText .= (string)file_get_contents($file);
+            }
+            $this->assertFalse(str_contains($auditText, 'invalid_csrf'));
+        } finally {
+            $server->stop();
+        }
+    }
+
+    public function testArrayActionQueryReturns404AuthActionsRespectOperationGateAndDatabaseOpenHidesPath(): void
+    {
+        $this->client->get('/api.php?action[]=load')->assertStatus(404);
+
+        $server = new \Netarium\Tests\TestServer();
+        $server->start();
+        $gate = new \Netarium\Core\OperationGate($server->getTempDir() . DIRECTORY_SEPARATOR . 'temp' . DIRECTORY_SEPARATOR . 'operation.lock');
+        try {
+            $client = new TestHttpClient($server->getBaseUrl());
+            $this->assertTrue($client->login('admin', 'admin123'));
+            $gate->acquireExclusive();
+            try {
+                $busyList = $client->get('/api.php?action=list_users')->assertStatus(409)->getJson();
+                $this->assertSame('operation_busy', $busyList['details']['reason']);
+                $busyPw = $client->postJson('/api.php?action=change_own_password', [])->assertStatus(409)->getJson();
+                $this->assertSame('operation_busy', $busyPw['details']['reason']);
+            } finally {
+                $gate->release();
+            }
+        } finally {
+            $server->stop();
+        }
+
+        $hiddenSegment = 'netarium_secret_missing_dir_' . bin2hex(random_bytes(4));
+        $missingPath = sys_get_temp_dir() . DIRECTORY_SEPARATOR . $hiddenSegment . DIRECTORY_SEPARATOR . 'data.sqlite';
+        try {
+            \Netarium\Core\Database::open($missingPath);
+            $this->fail('Database::open must throw ApiException when directory does not exist');
+        } catch (\Netarium\Core\ApiException $e) {
+            $this->assertSame(500, $e->getHttpStatus());
+            $this->assertFalse(str_contains($e->getMessage(), $hiddenSegment));
+        }
+
+        // 上限を超える空白のみのJSON本文でも413を返す。
+        $adminClient = new TestHttpClient($this->client->getBaseUrl());
+        $adminClient->setTimeout(120);
+        $this->assertTrue($adminClient->login('admin', 'admin123'));
+        $adminClient->request('POST', '/api.php?action=save', str_repeat(' ', (32 * 1024 * 1024) + 1), [
+            'Content-Type' => 'application/json',
+            'X-CSRF-Token' => $adminClient->getCsrfToken(),
+        ])->assertStatus(413);
+    }
 }

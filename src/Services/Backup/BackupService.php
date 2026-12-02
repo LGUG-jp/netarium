@@ -689,6 +689,9 @@ class BackupService
             $data = Request::decodeJson($json);
         } catch (Throwable $e) {
             throw new ApiException("{$label}のJSONが不正です", 400);
+        } finally {
+            $json = '';
+            unset($json);
         }
 
         if (!is_array($data)) {
@@ -1225,6 +1228,7 @@ class BackupService
         if ($schemaVersion >= 24) { $expectedKeys[] = 'floor_id'; }
         if ($schemaVersion >= 27) { $expectedKeys[] = 'show_connections'; }
         $viewsById = [];
+        $viewNames = [];
 
         foreach ($views as $view) {
             if (!is_array($view)) {
@@ -1240,6 +1244,11 @@ class BackupService
             }
 
             $name = $this->requireJsonString($view['name'], 'views.name', 100, false);
+            $nameKey = function_exists('mb_strtolower') ? mb_strtolower($name, 'UTF-8') : strtolower($name);
+            if (isset($viewNames[$nameKey])) {
+                throw new ApiException("views.name 「{$name}」が重複しています", 400);
+            }
+            $viewNames[$nameKey] = true;
             $type = (string)$view['view_type'];
 
             if (!in_array($type, $schemaVersion >= 12 ? ['topology', 'floor', 'rack'] : ['topology', 'floor'], true)) {
@@ -1308,6 +1317,12 @@ class BackupService
 
             $fields = DeviceFields::normalizeAndValidate($device, "devices[{$id}]: ");
 
+            $deviceX = $this->requireJsonNumber($device['x'], 'devices.x');
+            $deviceY = $this->requireJsonNumber($device['y'], 'devices.y');
+            if ($deviceX < 0 || $deviceY < 0) {
+                throw new ApiException('devicesの座標は0以上にしてください', 400);
+            }
+
             $devicesById[$id] = [
                 'id' => $id,
                 'resource_revision' => $this->requireJsonInteger($device['resource_revision'], 'devices.resource_revision', 1),
@@ -1316,8 +1331,8 @@ class BackupService
                 'ip' => $ip,
                 ...($schemaVersion >= 18 ? ['ip_segment_id' => $this->backupSegmentId($device['ip_segment_id'], 'devices.ip_segment_id')] : []),
                 ...($schemaVersion >= 25 ? ['floor_id' => $device['floor_id']] : []),
-                'x' => $this->requireJsonNumber($device['x'], 'devices.x'),
-                'y' => $this->requireJsonNumber($device['y'], 'devices.y'),
+                'x' => $deviceX,
+                'y' => $deviceY,
                 'facility' => $this->requireLegacyLocation($device['facility'], 'devices.facility', 100),
                 'floor' => $this->requireLegacyLocation($device['floor'], 'devices.floor', 50),
                 'location' => $this->requireJsonString($device['location'] ?? '', 'devices.location', 150, true),
@@ -1462,6 +1477,7 @@ class BackupService
 
         $result = [];
         $countsByDevice = [];
+        $seenIds = [];
         $seenStoredNames = [];
         $maxPerDevice = (int)($config['max_device_images_per_device'] ?? 3);
         $maxCaptionLen = (int)($config['max_device_image_caption_length'] ?? 100);
@@ -1476,6 +1492,10 @@ class BackupService
             $this->requireExactBackupKeys($row, $expectedKeys, 'device_images');
 
             $id = $this->requireJsonInteger($row['id'], 'device_images.id', 1);
+            if (isset($seenIds[$id])) {
+                throw new ApiException("device_images.id {$id} が重複しています", 400);
+            }
+            $seenIds[$id] = true;
             $deviceId = $this->requireJsonInteger($row['device_id'], 'device_images.device_id', 1);
 
             if (!isset($deviceIds[$deviceId])) {
@@ -1620,12 +1640,18 @@ class BackupService
 
             $seenPairs[$pairKey] = true;
 
+            $px = $this->requireJsonNumber($row['x'], 'device_placements.x');
+            $py = $this->requireJsonNumber($row['y'], 'device_placements.y');
+            if ($px < 0 || $py < 0) {
+                throw new ApiException('device_placementsの座標は0以上にしてください', 400);
+            }
+
             $result[] = [
                 'id' => $id,
                 'device_id' => $deviceId,
                 'view_id' => $viewId,
-                'x' => $this->requireJsonNumber($row['x'], 'device_placements.x'),
-                'y' => $this->requireJsonNumber($row['y'], 'device_placements.y'),
+                'x' => $px,
+                'y' => $py,
             ];
         }
 
@@ -3409,8 +3435,10 @@ class BackupService
                 'manifest.json' => [],
             ], (string)$config['application_version']);
             $tables = $this->validateBackupDataDocument(Request::decodeJson($json));
+            unset($json);
             $this->validateBackupSummary($tables, $manifest);
             $data = $this->convertBackupRestoreData($tables, $manifest['schema_version'], $config);
+            unset($tables, $manifest);
         } finally {
             $zip->close();
         }

@@ -7,7 +7,10 @@ import { hasAnyDeviceDraftChanges } from '../core/device-drafts.js';
 import { hasPendingChanges, runResourceMutation } from '../core/save-queue.js';
 import { resetResourceBaseline } from '../core/resource-save.js';
 import { isCurrentUserAdmin } from '../ui/access-control.js';
+import { closeHelpPopover, toggleHelpPopover } from '../ui/help-popover.js';
 import { showToast } from '../ui/toast.js';
+import { setInputError } from '../ui/field-errors.js';
+import { trimPhpText } from '../core/utils.js';
 import {
     cidrDetails, numberIpv4, ipv4Number, segmentContains, segmentCandidates,
     segmentLabel, segmentAddressPage, segmentIpPageIndex, unclassifiedIpPage,
@@ -20,6 +23,8 @@ let busy = false, loaded = false, records = [], spaceId = null, segmentId = null
 let masterRevision = 0, includeUnregistered = false, recoveryRequired = false, highlightedIp = '';
 let target = null, targetReady = false, focusTarget = false, refreshButton, closeButton, searchInput;
 let activeConfirmPromise = null, finishActiveConfirm = null;
+let helpTrigger, helpPanel;
+const IP_HELP_TRIGGER_ID = 'ip-management-help-btn';
 const membershipSelections = new Map();
 let membershipDestination = '';
 const deviceTypes = new Map();
@@ -71,6 +76,56 @@ function button(text, action, parent, write = false, primary = false) {
     element.addEventListener('click', event => { void action(event); });
     if (parent) parent.appendChild(element);
     return element;
+}
+
+function addIpManagementHelp(heading, dialog) {
+    const title = 'IP管理の仕組み';
+    helpTrigger = node('button', `？${title}`, 'btn btn-tertiary btn-sm');
+    helpTrigger.id = IP_HELP_TRIGGER_ID;
+    helpTrigger.type = 'button';
+    helpTrigger.setAttribute('aria-label', `IPアドレス管理のヘルプ：${title}`);
+    helpTrigger.setAttribute('aria-expanded', 'false');
+    helpTrigger.setAttribute('aria-controls', 'ip-management-help-popover');
+    helpTrigger.addEventListener('click', event => toggleHelpPopover(event.currentTarget));
+
+    helpPanel = node('section', null, 'help-popover');
+    helpPanel.id = 'ip-management-help-popover';
+    helpPanel.hidden = true;
+    helpPanel.setAttribute('role', 'dialog');
+    const header = node('header', null, 'help-popover-header');
+    const helpTitle = node('h2', title);
+    helpTitle.id = 'ip-management-help-title';
+    helpPanel.setAttribute('aria-labelledby', helpTitle.id);
+    const close = node('button', '×', 'modal-close-btn');
+    close.type = 'button';
+    close.setAttribute('aria-label', '閉じる');
+    header.append(helpTitle, close);
+
+    const body = node('div', null, 'help-popover-content');
+    body.tabIndex = 0;
+    const list = node('ul');
+    for (const [label, text] of [
+        ['ネットワーク区分とセグメント', '区分は基幹系や庁内 LAN などのまとまりです。区分の中で IPv4 の範囲をセグメント（CIDR）として管理します。'],
+        ['IP 登録と所属', '機器台帳で管理 IP・追加 IP を登録し、IP 管理で所属先のセグメントを変更します。未分類に戻しても台帳の登録は残ります。'],
+        ['未分類 IP と重複 IP', '未分類 IP は台帳に登録済みで、所属セグメントが未設定の IP です。同一区分内や未分類の一覧で、同じ IP が複数登録されていると重複として表示します。別の区分では同じ IP を使えます。'],
+        ['ホスト用IP登録率', 'セグメントのホスト用アドレスのうち、そのセグメントに所属する台帳登録済み IP の割合です。同じ IP は 1 つと数え、実際の使用率や空き IP を示すものではありません。'],
+        ['到達性と Ping', '区分の到達性は、サーバーが管理 IP に Ping を送るかどうかの判定に使います。サーバーの通信経路は変更しません。']
+    ]) {
+        const item = node('li');
+        item.append(node('strong', `${label}：`), document.createTextNode(text));
+        list.appendChild(item);
+    }
+    body.appendChild(list);
+    helpPanel.append(header, body);
+    heading.appendChild(helpTrigger);
+    dialog.appendChild(helpPanel);
+}
+
+function closeIpManagementHelp(keepFocus = true) {
+    closeHelpPopover({
+        triggerId: IP_HELP_TRIGGER_ID,
+        restoreFocus: keepFocus && helpPanel?.contains(document.activeElement)
+    });
 }
 
 function cardIcon(kind) {
@@ -137,6 +192,7 @@ function closeActiveConfirm(result = false) {
 
 function openConfirmDialog({ title = '確認', messageText = '', detailsNode = null, confirmLabel = '確定', cancelLabel = 'キャンセル', danger = false }) {
     if (activeConfirmPromise) return activeConfirmPromise;
+    closeIpManagementHelp();
     const confirmOverlay = node('div', null, 'placement-manager-overlay unsaved-changes-overlay ip-management-confirm-overlay');
     confirmOverlay.id = 'ip-management-confirm-overlay';
     const dialog = node('section', null, 'placement-manager-dialog unsaved-changes-dialog ip-management-confirm-dialog');
@@ -437,6 +493,7 @@ function disableControls() {
     for (const element of content.querySelectorAll('button, input, select, textarea')) {
         element.disabled = busy || (element.dataset.write === 'true' && !admin()) || element.dataset.unavailable === 'true';
     }
+    if (helpTrigger) helpTrigger.disabled = busy;
     if (refreshButton) refreshButton.disabled = busy;
     if (closeButton) closeButton.disabled = busy;
     syncNoticeVisibility();
@@ -652,6 +709,7 @@ function masterForm(parent) {
     const panel = node('form', null, 'ip-management-form');
     panel.appendChild(node('h3', network ? 'ネットワークを登録' : `${segment ? 'セグメント' : 'ネットワーク区分'}${existing ? 'を編集' : 'を追加'}`));
     const fields = formFieldDefs(kind, existing);
+    const validateNames = [];
     let cidrInput, preview;
     const optional = node('details', null, 'ip-management-optional');
     optional.open = Boolean(existing);
@@ -677,7 +735,6 @@ function masterForm(parent) {
         input.required = requiredKeys.has(key);
         if (key === 'vlan_id') { input.type = 'number'; input.min = '1'; input.max = '4094'; }
         if (key === 'cidr') { input.placeholder = '192.168.11.0/24'; input.classList.add('ip-management-mono'); }
-        if (key.includes('name')) input.maxLength = 100;
         if (key.includes('memo')) input.maxLength = 1000;
         const update = () => {
             values[key] = input.value;
@@ -700,7 +757,24 @@ function masterForm(parent) {
             button('最新の値を使用', () => resolve(conflict.latest), difference, true);
             label.appendChild(difference);
         }
-        (['name', 'segment_name', 'cidr', 'address_space_id'].includes(key) ? panel : optional).appendChild(label);
+        if (key === 'name' || key === 'segment_name') {
+            const error = node('p', '', 'form-error');
+            error.id = `ip-management-${key}-error`;
+            error.hidden = true;
+            error.setAttribute('aria-live', 'polite');
+            const group = node('div');
+            group.append(label, error);
+            panel.appendChild(group);
+            const checkName = () => {
+                const tooLong = Array.from(trimPhpText(input.value)).length > 100;
+                setInputError(input, error, tooLong ? `${title}は100文字以内で入力してください` : '');
+                return tooLong ? input : null;
+            };
+            validateNames.push(checkName);
+            input.addEventListener('input', () => { if (!error.hidden) checkName(); });
+        } else {
+            (['cidr', 'address_space_id'].includes(key) ? panel : optional).appendChild(label);
+        }
         if (key === 'cidr') {
             cidrInput = input;
             input.addEventListener('invalid', () => { form.cidrTouched = true; updatePreview(); });
@@ -735,6 +809,12 @@ function masterForm(parent) {
             showFormError('必須項目を入力してください', panel.querySelector(`[name="${missingKey}"]`));
             return;
         }
+        let firstInvalidName = null;
+        for (const validate of validateNames) {
+            const invalid = validate();
+            firstInvalidName ??= invalid;
+        }
+        if (firstInvalidName) { firstInvalidName.focus(); return; }
         if (segment && !cidrDetails(values.cidr)) {
             showFormError('有効なIPv4 CIDRを入力してください。', cidrInput);
             return;
@@ -1170,6 +1250,8 @@ function createSearchInput(placeholder) {
 
 function render() {
     if (!content) return;
+    helpTrigger.disabled = busy;
+    closeIpManagementHelp();
     if (loaded && !form) {
         const navNotice = reconcileNavigationState();
         if (navNotice && !status?.textContent) message(navNotice, 'info');
@@ -1339,6 +1421,7 @@ function render() {
 function renderResults() {
     const parent = content?.querySelector('.ip-management-results');
     if (!parent) return;
+    closeIpManagementHelp();
     parent.replaceChildren();
     if (!loaded) { parent.appendChild(node('p', 'IPアドレス管理情報を読み込んでください。')); return; }
     const keyword = query.trim().toLocaleLowerCase();
@@ -1579,6 +1662,7 @@ function renderResults() {
 
 function hideIpManagement() {
     closeActiveConfirm(false);
+    closeIpManagementHelp(false);
     if (overlay) overlay.hidden = true;
     form = null; membershipSelections.clear();
     membershipDestination = '';
@@ -1608,7 +1692,9 @@ export async function openIpManagement(options = {}) {
         dialog.setAttribute('aria-labelledby', 'ip-management-title');
         const header = node('div', null, 'modal-header'), title = node('h2', 'IPアドレス管理');
         title.id = 'ip-management-title';
-        header.appendChild(title);
+        const heading = node('div', null, 'modal-header-heading');
+        heading.appendChild(title);
+        header.appendChild(heading);
         const actions = node('div', null, 'ip-management-actions');
         refreshButton = button('', () => void refresh(), actions);
         refreshButton.classList.add('ip-management-refresh-btn');
@@ -1641,6 +1727,7 @@ export async function openIpManagement(options = {}) {
         noticeCloseButton.addEventListener('click', () => message(''));
         noticeBar.append(status, recoveryButton, noticeCloseButton);
         dialog.append(header, content, noticeBar);
+        addIpManagementHelp(heading, dialog);
         overlay.appendChild(dialog);
         document.body.appendChild(overlay);
         overlay.addEventListener('click', event => { if (event.target === overlay) void closeIpManagement(); });
@@ -1663,6 +1750,7 @@ export async function openIpManagement(options = {}) {
     }
     overlay.hidden = false;
     render();
-    if (!alreadyOpen) registerModalOpen('ip-management', overlay, options.target ? '.ip-management-target' : 'button', { onClose: closeIpManagement });
+    // 対象の未分類IPは取得後に renderResults() がフォーカスする。
+    if (!alreadyOpen) registerModalOpen('ip-management', overlay, refreshButton, { onClose: closeIpManagement });
     await refresh(true);
 }

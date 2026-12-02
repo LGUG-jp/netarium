@@ -21,6 +21,14 @@ final class ConnectionSaveService
     {
         $ports = self::operations($input['device_ports'] ?? [], 'port');
         $links = self::operations($input['links'] ?? [], 'link');
+        $maxPorts = max(1, (int)($config['max_device_ports'] ?? 50000));
+        $maxLinks = max(1, (int)($config['max_links'] ?? 50000));
+        if (count($ports) > $maxPorts) {
+            throw new ApiException("ポート操作は最大{$maxPorts}件まで指定できます", 400);
+        }
+        if (count($links) > $maxLinks) {
+            throw new ApiException("接続操作は最大{$maxLinks}件まで指定できます", 400);
+        }
         $migrationLinkId = null;
         if (array_key_exists('complete_legacy_vlan', $input)) {
             $marker = $input['complete_legacy_vlan'];
@@ -59,10 +67,15 @@ final class ConnectionSaveService
             if ($conflicts !== []) {
                 throw new ApiException('ポート・接続が他の利用者または別画面で更新・削除されています', 409, ['conflicts' => $conflicts]);
             }
+            $initialPortCount = (int)$this->db->query('SELECT COUNT(*) FROM device_ports')->fetchColumn();
+            $portCounts = array_count_values(array_column($ports, 'operation'));
+            $netNewPorts = ($portCounts['create'] ?? 0) - ($portCounts['delete'] ?? 0);
+            if ($netNewPorts > 0 && $initialPortCount + $netNewPorts > $maxPorts) {
+                throw new ApiException('ポートの登録上限を超えています', 400);
+            }
             $counts = array_count_values(array_column($links, 'operation'));
             $netNew = ($counts['create'] ?? 0) - ($counts['delete'] ?? 0);
-            if ($netNew > 0 && (int)$this->db->query('SELECT COUNT(*) FROM links')->fetchColumn() + $netNew >
-                max(1, (int)($config['max_links'] ?? 50000))) {
+            if ($netNew > 0 && (int)$this->db->query('SELECT COUNT(*) FROM links')->fetchColumn() + $netNew > $maxLinks) {
                 throw new ApiException('共通接続の登録上限を超えています', 400);
             }
 
@@ -217,6 +230,11 @@ final class ConnectionSaveService
                 }
             }
             $this->delete('device_ports', $deletedPorts);
+            // 接続保存内で resolvePort() が暗黙作成したポートも含め最終件数を検証する。
+            $finalPortCount = (int)$this->db->query('SELECT COUNT(*) FROM device_ports')->fetchColumn();
+            if ($finalPortCount > $initialPortCount && $finalPortCount > $maxPorts) {
+                throw new ApiException('ポートの登録上限を超えています', 400);
+            }
             if ($migrationLinkId !== null) {
                 $this->deleteUnmigratedVlanRecord($migrationLinkId);
             }

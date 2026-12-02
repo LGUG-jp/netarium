@@ -23,6 +23,10 @@ $fail = static function (string $message): never {
 };
 
 try {
+    if (PHP_INT_SIZE < 8) {
+        $fail('64-bit PHP runtime is required');
+    }
+
     $options = getopt('', [
         'app-root:',
         'storage-dir:',

@@ -8,9 +8,16 @@ $appRoot = (isset($argv[1]) && !str_starts_with($argv[1], '-')) ? $argv[1] : dir
 require_once $appRoot . '/bootstrap.php';
 require_once $appRoot . '/src/Core/DatabaseSchema.php';
 
+function fullIsDeviceImageTemp(string $name): bool
+{
+    // Unix PHP may prepend 13 base32 characters to the six mkstemp characters.
+    // Windows tempnam() keeps only the first three characters of the prefix.
+    return preg_match('~\Adevice_images/(?:proc_img_(?:[0-9a-v]{13})?[A-Za-z0-9]{6}|pro[0-9A-Fa-f]{1,4}\.tmp)\z~', $name) === 1;
+}
+
 function fullSafeName(string $name): void
 {
-    if (!preg_match('~\A(?:db/data\.sqlite|(?:floorplans|device_images)/[A-Za-z0-9][A-Za-z0-9_.-]*)\z~D', $name)
+    if (!preg_match('~\A(?:db/data\.sqlite|(?:floorplans|device_images)/[A-Za-z0-9][A-Za-z0-9_.-]*\.(?:png|jpg))\z~D', $name)
         || str_contains($name, '..') || preg_match('~/(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)~i', $name)
         || str_ends_with($name, '.')) {
         throw new RuntimeException('Unsafe archive path: ' . $name);
@@ -113,15 +120,6 @@ function fullValidateSchema(PDO $db, int $schemaVersion): void
             $db->query('SELECT * FROM views ORDER BY id')->fetchAll(PDO::FETCH_ASSOC),
             $schemaVersion >= 26
         );
-        foreach (['buildings', 'floors'] as $table) {
-            $sequence = $db->query("SELECT value FROM resource_sequences WHERE name = '$table'")->fetchColumn();
-            if (!is_int($sequence) || $sequence < 0 || $sequence > \Netarium\Core\ResourceId::MAX_RESTORE) {
-                throw new RuntimeException('Invalid sequence: ' . $table);
-            }
-            foreach ($db->query("SELECT id FROM $table") as $row) {
-                \Netarium\Core\ResourceId::parse($row['id'], "$table.id", \Netarium\Core\ResourceId::MAX_RESTORE);
-            }
-        }
     }
     if ($schemaVersion >= 25) {
         $floorIds = array_fill_keys($db->query('SELECT id FROM floors')->fetchAll(PDO::FETCH_COLUMN), true);
@@ -129,13 +127,54 @@ function fullValidateSchema(PDO $db, int $schemaVersion): void
             \Netarium\Services\Topology\BuildingHierarchyService::normalizeFloorId($device['floor_id'], $floorIds);
         }
     }
-    foreach (['address_spaces' => 18, 'ip_segments' => 18, 'change_history' => 19, 'device_configs' => 20] as $table => $introducedIn) {
+    foreach (['device_images' => 11, 'address_spaces' => 18, 'ip_segments' => 18, 'change_history' => 19, 'device_configs' => 20] as $table => $introducedIn) {
         if ($schemaVersion < $introducedIn) { continue; }
+        foreach ($db->query("SELECT id FROM $table") as $row) {
+            \Netarium\Core\ResourceId::parse($row['id'], "$table.id", \Netarium\Core\ResourceId::MAX_RESTORE);
+        }
+        $maxId = (int)$db->query("SELECT COALESCE(MAX(id), 0) FROM $table")->fetchColumn();
         $stmt = $db->prepare('SELECT seq FROM sqlite_sequence WHERE name = ?');
         $stmt->execute([$table]);
         $sequence = $stmt->fetchColumn();
-        if ($sequence !== false && (!is_int($sequence) || $sequence < 0 || $sequence > \Netarium\Core\ResourceId::MAX_RESTORE)) {
+        if ($sequence !== false && (!is_int($sequence) || $sequence < $maxId || $sequence > \Netarium\Core\ResourceId::MAX_RESTORE)) {
             throw new RuntimeException('Invalid sequence: ' . $table);
+        }
+    }
+    $resourceSequenceMap = [
+        'devices' => ['devices', 6],
+        'views' => ['views', 6],
+        'placements' => ['device_placements', 6],
+        'links' => ['links', 6],
+        'canvas_notes' => ['canvas_notes', 8],
+        'link_systems' => ['link_systems', 9],
+        'rack_shelves' => ['rack_shelves', 15],
+        'buildings' => ['buildings', 24],
+        'floors' => ['floors', 24],
+        'device_ports' => ['device_ports', 27],
+    ];
+    foreach ($resourceSequenceMap as $sequenceName => [$table, $introducedIn]) {
+        if ($schemaVersion < $introducedIn) { continue; }
+        foreach ($db->query("SELECT id FROM $table") as $row) {
+            \Netarium\Core\ResourceId::parse($row['id'], "$table.id", \Netarium\Core\ResourceId::MAX_RESTORE);
+        }
+        $maxId = (int)$db->query("SELECT COALESCE(MAX(id), 0) FROM $table")->fetchColumn();
+        $seqStmt = $db->prepare('SELECT value FROM resource_sequences WHERE name = ?');
+        $seqStmt->execute([$sequenceName]);
+        $sequence = $seqStmt->fetchColumn();
+        if (!is_int($sequence) || $sequence < $maxId || $sequence > \Netarium\Core\ResourceId::MAX_RESTORE) {
+            throw new RuntimeException('Invalid resource sequence: ' . $sequenceName);
+        }
+    }
+    if ($schemaVersion >= 6) {
+        $revisionSequence = $db->query("SELECT value FROM resource_sequences WHERE name = 'revision'")->fetchColumn();
+        if (!is_int($revisionSequence) || $revisionSequence < 1 || $revisionSequence > \Netarium\Core\ResourceId::MAX_RESTORE) {
+            throw new RuntimeException('Invalid resource sequence: revision');
+        }
+        foreach (['devices' => 6, 'views' => 6, 'link_systems' => 9, 'links' => 27, 'device_ports' => 27] as $table => $introducedIn) {
+            if ($schemaVersion >= $introducedIn
+                && $db->query("SELECT 1 FROM $table WHERE resource_revision > $revisionSequence LIMIT 1")->fetchColumn() !== false) {
+                throw new RuntimeException('Invalid resource sequence: revision is below ' . $table . '.resource_revision');
+            }
         }
     }
     $backup = new \Netarium\Services\Backup\BackupService($db);
@@ -326,7 +365,7 @@ function fullExtract(string $archive, string $root, int $maxBytes, int $maxFiles
                 throw new RuntimeException('ZIP special file rejected');
             }
             if ($name === 'manifest.json') { continue; }
-            fullSafeName($name);
+            if (!fullIsDeviceImageTemp($name)) { fullSafeName($name); }
             $expected = $m['files'][$name] ?? null;
             if (!is_array($expected) || count($expected) !== 2 || !is_int($expected['bytes'] ?? null) || $expected['bytes'] < 0
                 || $s['size'] !== $expected['bytes'] || !preg_match('/\A[0-9a-f]{64}\z/', $expected['sha256'] ?? '')) {
@@ -349,6 +388,10 @@ function fullExtract(string $archive, string $root, int $maxBytes, int $maxFiles
                 if ($bytes !== $expected['bytes'] || !fflush($out)) { throw new RuntimeException('Extraction length/write failure'); }
             } finally { fclose($in); fclose($out); }
             if (!hash_equals($expected['sha256'], hash_file('sha256', $root . '/' . $name))) { throw new RuntimeException('SHA-256 mismatch'); }
+            // Older backups included upload scratch files; verify but never place them.
+            if (fullIsDeviceImageTemp($name) && !unlink($root . '/' . $name)) {
+                throw new RuntimeException('Cannot discard temporary image');
+            }
         }
         $file = $root . '/db/data.sqlite';
         $sourceSchemaVersion = $m['schema_version'];
@@ -545,6 +588,9 @@ while (($line = fgets(STDIN)) !== false) {
                 }
                 break;
             case 'snapshot':
+                if (!is_file($config['db_file']) || is_link($config['db_file'])) {
+                    throw new RuntimeException('Database missing: ' . $config['db_file']);
+                }
                 // VACUUM INTO uses SQLite's pager and includes committed WAL data.
                 $db = new PDO('sqlite:' . $config['db_file'], null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
                 $db->exec('PRAGMA busy_timeout=0');

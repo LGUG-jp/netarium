@@ -222,6 +222,12 @@ final class IpManagementService
     {
         if (!is_string($input[$field] ?? '')) { throw new ApiException($field . 'は文字列で指定してください', 400); }
         $value = trim($input[$field] ?? '');
+        $controlPattern = $field === 'memo'
+            ? '/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F\x{0080}-\x{009F}]/u'
+            : '/[\x00-\x1F\x7F\x{0080}-\x{009F}]/u';
+        if (preg_match('//u', $value) !== 1 || preg_match($controlPattern, $value) === 1) {
+            throw new ApiException($field . 'に使用できない制御文字が含まれています', 400);
+        }
         $length = preg_match_all('/./us', $value);
         if ($length === false || $length > $max || ($required && $value === '')) {
             throw new ApiException($field . 'は' . ($required ? '1〜' : '') . $max . '文字以内で指定してください', 400);
@@ -253,8 +259,11 @@ final class IpManagementService
         return $row + ['address_space_id' => $spaceId, 'cidr' => $range['cidr'], 'purpose' => self::text($input, 'purpose', 100), 'facility' => self::text($input, 'facility', 100), 'vlan_id' => $vlan];
     }
 
-    public function mutate(string $action, array $input): array
+    public function mutate(string $action, array $input, array $config = []): array
     {
+        $maxSpaces = max(1, (int)($config['max_address_spaces'] ?? 500));
+        $maxSegments = max(1, (int)($config['max_ip_segments'] ?? 5000));
+        $maxReclassify = max(1, (int)($config['max_reclassify_records'] ?? 5000));
         $this->db->beginTransaction();
         try {
             $revision = $input['expected_revision'] ?? null;
@@ -263,10 +272,18 @@ final class IpManagementService
             $monitor = new PingReachabilityMonitor($this->db);
             $beforeMonitor = $monitor->snapshot();
             $oldDevices = (new DeviceRepository($this->db))->getAllWithStatus();
-            $oldSegments = $this->masters()['ip_segments'];
+            $masters = $this->masters();
+            $oldSpaces = $masters['address_spaces'];
+            $oldSegments = $masters['ip_segments'];
             $affected = 0;
             $created = [];
             if ($action === 'create_ip_network') {
+                if (count($oldSpaces) >= $maxSpaces) {
+                    throw new ApiException("アドレス空間は最大{$maxSpaces}件まで登録できます", 400);
+                }
+                if (count($oldSegments) >= $maxSegments) {
+                    throw new ApiException("IPセグメントは最大{$maxSegments}件まで登録できます", 400);
+                }
                 $spaceRow = ['name' => self::text($input, 'name', 100, true), 'memo' => self::text($input, 'memo', 1000),
                     'ping_reachability' => self::reachability($input)];
                 $this->db->prepare('INSERT INTO address_spaces (name, memo, ping_reachability) VALUES (:name, :memo, :ping_reachability)')->execute($spaceRow);
@@ -281,34 +298,50 @@ final class IpManagementService
             } elseif ($action === 'reclassify_ips') {
                 $records = $input['records'] ?? null;
                 if (!is_array($records) || !array_is_list($records) || $records === []) { throw new ApiException('再分類するIPを選択してください', 400); }
+                if (count($records) > $maxReclassify) {
+                    throw new ApiException("一括再分類は最大{$maxReclassify}件まで指定できます", 400);
+                }
                 $current = (new DeviceIpAddressRepository($this->db))->getIpRecords();
+                $currentByKey = [];
+                foreach ($current as $ip) {
+                    $key = $ip['device_id'] . ':' . (string)$ip['kind'] . ':' . (string)($ip['id'] ?? '');
+                    $currentByKey[$key] = $ip;
+                }
+                $parsedSegments = array_map(static fn(array $s): array => ['id' => (int)$s['id']] + Ipv4Cidr::parse($s['cidr']), $oldSegments);
                 $seen = [];
                 $recordConfirmations = [];
+                $updateMgmtStmt = $this->db->prepare('UPDATE devices SET ip_segment_id = ? WHERE id = ?');
+                $updateAddStmt = $this->db->prepare('UPDATE device_ip_addresses SET segment_id = ? WHERE id = ? AND device_id = ?');
                 foreach ($records as $record) {
                     if (!is_array($record) || !is_int($record['device_id'] ?? null) || !array_key_exists('segment_id', $record)) { throw new ApiException('再分類の形式が不正です', 400); }
+                    if (!is_string($record['kind'] ?? null) || !in_array($record['kind'], ['management', 'additional'], true)) { throw new ApiException('再分類の形式が不正です', 400); }
+                    $recordId = $record['id'] ?? null;
+                    if ($recordId !== null && (!is_int($recordId) || $recordId <= 0 || $recordId > ResourceId::MAX)) { throw new ApiException('再分類の形式が不正です', 400); }
                     $targetSegmentId = $record['segment_id'];
                     if ($targetSegmentId !== null && (!is_int($targetSegmentId) || $targetSegmentId <= 0 || $targetSegmentId > ResourceId::MAX)) { throw new ApiException('再分類の形式が不正です', 400); }
                     $fromSegmentId = array_key_exists('from_segment_id', $record) ? $record['from_segment_id'] : null;
                     if ($fromSegmentId !== null && (!is_int($fromSegmentId) || $fromSegmentId <= 0 || $fromSegmentId > ResourceId::MAX)) { throw new ApiException('再分類の形式が不正です', 400); }
                     if ($targetSegmentId === $fromSegmentId) { throw new ApiException('再分類の形式が不正です', 400); }
-                    $recordKey = $record['device_id'] . ':' . (string)($record['kind'] ?? '') . ':' . (string)($record['id'] ?? '');
+                    $recordKey = $record['device_id'] . ':' . $record['kind'] . ':' . (string)($recordId ?? '');
                     if (isset($seen[$recordKey])) { throw new ApiException('再分類の形式が不正です', 400); }
                     $seen[$recordKey] = true;
-                    $found = false;
-                    foreach ($current as $ip) {
-                        if ($ip['device_id'] !== $record['device_id'] || $ip['kind'] !== ($record['kind'] ?? null) || $ip['id'] !== ($record['id'] ?? null)) { continue; }
-                        $candidates = self::candidates($ip['ip'], $oldSegments);
-                        if ($ip['segment_id'] !== $fromSegmentId || ($targetSegmentId !== null && !in_array($targetSegmentId, array_column($candidates, 'id'), true))) { throw new ApiException('再分類候補が変わりました。再読み込みしてください', 409); }
-                        if ($ip['kind'] === 'management') {
-                            $this->db->prepare('UPDATE devices SET ip_segment_id = ? WHERE id = ?')->execute([$targetSegmentId, $record['device_id']]);
-                        } else {
-                            $this->db->prepare('UPDATE device_ip_addresses SET segment_id = ? WHERE id = ? AND device_id = ?')->execute([$targetSegmentId, $record['id'], $record['device_id']]);
+                    $ip = $currentByKey[$recordKey] ?? null;
+                    if ($ip === null) { throw new ApiException('再分類するIPが存在しません', 400); }
+                    $ipNum = Ipv4Cidr::number($ip['ip']);
+                    $candidateIds = [];
+                    foreach ($parsedSegments as $seg) {
+                        if ($ipNum >= $seg['start'] && $ipNum <= $seg['end']) {
+                            $candidateIds[] = $seg['id'];
                         }
-                        $recordConfirmations[$recordKey] = (($input['ip_conflicts_confirmed'] ?? false) === true) || (($record['ip_conflicts_confirmed'] ?? false) === true);
-                        $found = true; $affected++;
-                        break;
                     }
-                    if (!$found) { throw new ApiException('再分類するIPが存在しません', 400); }
+                    if ($ip['segment_id'] !== $fromSegmentId || ($targetSegmentId !== null && !in_array($targetSegmentId, $candidateIds, true))) { throw new ApiException('再分類候補が変わりました。再読み込みしてください', 409); }
+                    if ($ip['kind'] === 'management') {
+                        $updateMgmtStmt->execute([$targetSegmentId, $record['device_id']]);
+                    } else {
+                        $updateAddStmt->execute([$targetSegmentId, $recordId, $record['device_id']]);
+                    }
+                    $recordConfirmations[$recordKey] = (($input['ip_conflicts_confirmed'] ?? false) === true) || (($record['ip_conflicts_confirmed'] ?? false) === true);
+                    $affected++;
                 }
             } else {
                 $space = str_contains($action, 'address_space');
@@ -347,6 +380,12 @@ final class IpManagementService
                         }
                     }
                     if ($id === null) {
+                        if ($space && count($oldSpaces) >= $maxSpaces) {
+                            throw new ApiException("アドレス空間は最大{$maxSpaces}件まで登録できます", 400);
+                        }
+                        if (!$space && count($oldSegments) >= $maxSegments) {
+                            throw new ApiException("IPセグメントは最大{$maxSegments}件まで登録できます", 400);
+                        }
                         $fields = array_keys($row);
                         $this->db->prepare("INSERT INTO {$table} (" . implode(',', $fields) . ') VALUES (:' . implode(',:', $fields) . ')')->execute($row);
                         $id = (int)$this->db->lastInsertId();

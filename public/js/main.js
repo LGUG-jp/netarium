@@ -185,14 +185,12 @@ import {
 } from './modals/floor-plan-modal.js';
 import {
     closeManagementConnectionDialog,
-    closeManagementSshHelpDialog,
     confirmManagementConnection,
     getManagementConnectionPortInput,
     openEditingDeviceManagement,
-    openManagementSshHelpDialog,
     updateManagementConnectionPreview
 } from './modals/management-modal.js';
-import { openPingHelpDialog, closePingHelpDialog } from './modals/ping-help-modal.js';
+import { toggleHelpPopover } from './ui/help-popover.js';
 import {
     closeDevicesCsvImport,
     commitDevicesCsvImport,
@@ -293,6 +291,7 @@ export function registerStaticListeners() {
     }
     document.getElementById('floor-plan-reset-btn')?.addEventListener('click', () => resetCurrentFloorPlanSettings());
     document.getElementById('floor-plan-finish-btn')?.addEventListener('click', () => finishFloorPlanAdjustMode());
+    document.getElementById('floor-plan-help-btn')?.addEventListener('click', event => toggleHelpPopover(event.currentTarget));
     const opacityValue = document.getElementById('floor-plan-opacity-value');
     opacityValue?.addEventListener('input', previewFloorPlanOpacityInput);
     opacityValue?.addEventListener('keydown', onFloorPlanOpacityKeyDown);
@@ -314,11 +313,10 @@ export function registerStaticListeners() {
     document.getElementById('p-manage-placements-btn')?.addEventListener('click', () => openPlacementManagerFromPanel());
     document.getElementById('p-apply-coord-btn')?.addEventListener('click', () => applyPlacementCoordinates());
     document.getElementById('p-device-image-add-btn')?.addEventListener('click', () => triggerDeviceImageUpload());
-    document.getElementById('p-ping-help-btn')?.addEventListener('click', () => openPingHelpDialog());
+    document.getElementById('p-ping-help-btn')?.addEventListener('click', event => toggleHelpPopover(event.currentTarget));
     document.getElementById('p-apply-btn')?.addEventListener('click', () => applyPanel());
     document.getElementById('p-revert-btn')?.addEventListener('click', () => revertPanelValues());
     document.getElementById('p-delete-complete-btn')?.addEventListener('click', () => deleteDeviceCompletelyFromPanel());
-    document.getElementById('ping-help-close-btn')?.addEventListener('click', () => closePingHelpDialog());
     document.getElementById('close-device-image-zoom-btn')?.addEventListener('click', () => closeDeviceImageZoom());
     document.getElementById('device-image-zoom-previous')?.addEventListener('click', () => changeDeviceImageZoom(-1));
     document.getElementById('device-image-zoom-next')?.addEventListener('click', () => changeDeviceImageZoom(1));
@@ -331,6 +329,7 @@ export function registerStaticListeners() {
     });
     document.getElementById('palette-place-btn')?.addEventListener('click', () => togglePlacementMode());
     document.getElementById('exit-placement-mode-btn')?.addEventListener('click', () => exitPlacementMode());
+    document.getElementById('placement-help-btn')?.addEventListener('click', event => toggleHelpPopover(event.currentTarget));
     document.getElementById('place-tab-btn-new')?.addEventListener('click', () => switchPlacementTab('new'));
     document.getElementById('place-tab-btn-unplaced')?.addEventListener('click', () => switchPlacementTab('unplaced'));
     document.getElementById('placement-queue-clear-btn')?.addEventListener('click', () => clearPlacementQueue());
@@ -411,6 +410,7 @@ export function registerStaticListeners() {
         if (button && !button.disabled) handleDashboardAction(button.dataset.dashboardAction, button.dataset);
     });
     document.getElementById('close-data-quality-btn')?.addEventListener('click', () => closeDataQuality());
+    document.getElementById('data-quality-help-btn')?.addEventListener('click', event => toggleHelpPopover(event.currentTarget));
     document.getElementById('select-data-quality-severity-btn')?.addEventListener('click', () => selectDataQualitySeverity('error'));
     document.getElementById('select-data-quality-severity-btn-2')?.addEventListener('click', () => selectDataQualitySeverity('warning'));
     document.getElementById('select-data-quality-severity-btn-3')?.addEventListener('click', () => selectDataQualitySeverity('info'));
@@ -419,7 +419,6 @@ export function registerStaticListeners() {
     document.getElementById('data-quality-show-suppressed')?.addEventListener('change', event => selectDataQualitySuppressed(event.target.checked));
     document.getElementById('data-quality-clear-filter-btn')?.addEventListener('click', () => clearDataQualityFilters());
     document.getElementById('close-device-search-view-selector-btn')?.addEventListener('click', () => closeDeviceSearchViewSelector());
-    document.getElementById('close-device-search-view-selector-btn-2')?.addEventListener('click', () => closeDeviceSearchViewSelector());
     document.getElementById('close-floor-plan-manager-btn')?.addEventListener('click', () => closeFloorPlanManager());
     document.getElementById('floor-plan-drag-mode-btn')?.addEventListener('click', () => toggleFloorPlanAdjustMode());
     document.getElementById('floor-plan-upload-btn')?.addEventListener('click', () => chooseFloorPlanFile());
@@ -455,10 +454,9 @@ export function registerStaticListeners() {
     document.getElementById('ledger-place-view-submit-btn')?.addEventListener('click', () => confirmPlaceDevicesToView());
     document.getElementById('close-link-display-settings-btn')?.addEventListener('click', () => closeLinkDisplaySettings());
     document.getElementById('close-management-connection-dialog-btn')?.addEventListener('click', () => closeManagementConnectionDialog());
-    document.getElementById('management-connection-ssh-help-btn')?.addEventListener('click', () => openManagementSshHelpDialog());
+    document.getElementById('management-connection-ssh-help-btn')?.addEventListener('click', event => toggleHelpPopover(event.currentTarget));
     document.getElementById('close-management-connection-dialog-btn-2')?.addEventListener('click', () => closeManagementConnectionDialog());
     document.getElementById('management-connection-open-btn')?.addEventListener('click', () => confirmManagementConnection());
-    document.getElementById('management-ssh-help-close-btn')?.addEventListener('click', () => closeManagementSshHelpDialog());
     document.getElementById('close-placement-manager-btn')?.addEventListener('click', () => closePlacementManager());
     document.getElementById('close-placement-manager-btn-2')?.addEventListener('click', () => closePlacementManager());
     document.getElementById('placement-manager-apply-btn')?.addEventListener('click', () => applyPlacementManager());
@@ -1005,10 +1003,6 @@ window.openLedgerPlaceViewModal = openLedgerPlaceViewModal;
 window.getLedgerSelectedDeviceIds = getLedgerSelectedDeviceIds;
 window.closeLinkPanel = closeLinkPanel;
 window.closeManagementConnectionDialog = closeManagementConnectionDialog;
-window.closeManagementSshHelpDialog = closeManagementSshHelpDialog;
-window.openManagementSshHelpDialog = openManagementSshHelpDialog;
-window.openPingHelpDialog = openPingHelpDialog;
-window.closePingHelpDialog = closePingHelpDialog;
 window.closePanel = closePanel;
 window.closePlacementManager = closePlacementManager;
 window.closeViewManager = closeViewManager;

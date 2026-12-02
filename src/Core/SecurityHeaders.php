@@ -27,6 +27,7 @@ final class SecurityHeaders
         header(($config['csp_report_only']
             ? 'Content-Security-Policy-Report-Only: '
             : 'Content-Security-Policy: ') . $policy);
+        header('Cache-Control: no-store');
         // IISはPHP起動前の拒否応答も保護するため、共通3ヘッダーを一括して所有する。
         // クライアント由来のHTTP_*ではなく、FastCGIのサーバー変数で判定する。
         if (

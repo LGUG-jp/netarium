@@ -46,12 +46,17 @@
                                 <strong>機器配置</strong>
                                 <span id="placement-mode-badge" class="placement-mode-badge">新規</span>
                             </div>
-                            <button
-                                type="button"
-                                class="modal-close-btn palette-popover-close"
-                                id="exit-placement-mode-btn"
-                                aria-label="配置モードを終了"
-                            >×</button>
+                            <div class="palette-place-header-actions">
+                                <button id="placement-help-btn" type="button" class="btn btn-tertiary btn-sm"
+                                    aria-label="配置モードの使い方" aria-haspopup="dialog"
+                                    aria-controls="placement-help-popover" aria-expanded="false" data-help-side="left">？使い方</button>
+                                <button
+                                    type="button"
+                                    class="modal-close-btn palette-popover-close"
+                                    id="exit-placement-mode-btn"
+                                    aria-label="配置モードを終了"
+                                >×</button>
+                            </div>
                         </div>
 
                         <div class="palette-place-tabs" role="tablist">
@@ -166,6 +171,21 @@
                             </div>
                             <div id="placement-rack-list" class="placement-rack-list" aria-label="既存ラック"></div>
                         </div>
+                        <section id="placement-help-popover" class="help-popover" role="dialog" aria-labelledby="placement-help-title" hidden>
+                            <header class="help-popover-header">
+                                <h2 id="placement-help-title">配置モードの使い方</h2>
+                                <button type="button" class="modal-close-btn" aria-label="閉じる">×</button>
+                            </header>
+                            <div class="help-popover-content" tabindex="0">
+                                <ul>
+                                    <li>「新規機器」：種別を選び、キャンバスをクリックするたびに機器を新規登録して配置します。</li>
+                                    <li>「未配置機器」：既存機器を「配置待ちに追加」し、キャンバスをクリックして順に配置します。</li>
+                                    <li>「このビューに未配置」には他ビューに配置済みの機器も含まれます。「全ビュー未配置」はどのビューにも配置されていない機器だけです。</li>
+                                    <li>フロアを設定した物理配置図では、同じフロアと設置フロア未設定の機器を表示します。別のフロアも含めるには「他のフロアの機器も表示」をオンにします。</li>
+                                    <li>物理配置図の「ラック」では、登録済みのラックを選び、キャンバスを1回クリックして配置します。</li>
+                                </ul>
+                            </div>
+                        </section>
                     </div>
                 </div>
                 <button id="palette-shelf-btn" type="button" class="palette-btn admin-only" hidden
@@ -196,10 +216,10 @@
                                     aria-label="接続一覧を開く" title="接続一覧を開く">接続一覧</button>
                             </div>
                             <div class="wiring-header-group">
-                                <a id="wiring-help" class="btn btn-tertiary btn-sm wiring-header-action"
-                                    href="help-canvas.html#connections" target="_blank" rel="noopener"
-                                    aria-label="接続の使い方（別タブで開く）" title="接続の使い方（別タブで開く）"
-                                    ><span><span aria-hidden="true">？</span><span class="wiring-help-text">使い方</span></span></a>
+                                <button id="wiring-help" type="button" class="btn btn-tertiary btn-sm wiring-header-action"
+                                    aria-label="接続モードの使い方" aria-haspopup="dialog"
+                                    aria-controls="wiring-help-popover" aria-expanded="false" data-help-side="left"
+                                    ><span><span aria-hidden="true">？</span><span class="wiring-help-text">使い方</span></span></button>
                                 <button id="wiring-close-btn" type="button" class="modal-close-btn palette-popover-close"
                                      aria-label="接続モードを終了">×</button>
                             </div>
@@ -220,6 +240,7 @@
                                 <ul id="wiring-existing-links" aria-label="既存の接続"></ul>
                             </details>
                             <p id="wiring-legacy-ports" hidden></p>
+                            <p id="wiring-port-requirement" class="form-support" hidden>両端のポートが未指定の接続がすでにあります。少なくとも片側のポートを指定してください。</p>
                             <div id="wiring-target-ports" hidden>
                                 <div>
                                     <label for="wiring-from-port" class="form-label">接続元ポート</label>
@@ -235,6 +256,21 @@
                                 <button id="wiring-target-cancel" type="button" class="btn btn-secondary btn-sm">接続先を取り消す</button>
                             </div>
                         </form>
+                        <section id="wiring-help-popover" class="help-popover" role="dialog" aria-labelledby="wiring-help-title" hidden>
+                            <header class="help-popover-header">
+                                <h2 id="wiring-help-title">接続モードの使い方</h2>
+                                <button type="button" class="modal-close-btn" aria-label="閉じる">×</button>
+                            </header>
+                            <div class="help-popover-content" tabindex="0">
+                                <ol>
+                                    <li>キャンバスで接続元を選びます。同じ機器から続けて接続するには「接続元を固定して連続作成」をオンにします。</li>
+                                    <li>キャンバスで接続先を選びます。他ビューの機器や未配置の機器は、左パネルで検索し「接続先に選択」を押します。</li>
+                                    <li>「接続を追加」が表示されたら、必要に応じてポート名を指定して追加します。</li>
+                                    <li>接続モードを終了するには、左パネル右上の「×」を押します。</li>
+                                </ol>
+                                <p><a href="help-canvas.html#connections" target="_blank" rel="noopener">利用ガイド：接続の作成と削除（別タブで開く）</a></p>
+                            </div>
+                        </section>
                     </div>
                 </div>
                 <button id="palette-note-btn" type="button" class="palette-btn admin-only"

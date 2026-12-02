@@ -129,7 +129,6 @@ export function createDeviceIpEditor({ getDevice, canEdit, onChange, compact = f
                 input.setAttribute('aria-label', `追加IP ${index + 1} ${label}`);
                 input.dataset.ipIndex = String(index);
                 input.dataset.ipField = field;
-                if (field === 'ip') input.maxLength = 15;
                 input.readOnly = !canEdit();
                 input.addEventListener('input', () => {
                     const changed = changeRows(next => {

@@ -6,6 +6,7 @@ namespace Netarium\Actions\Monitoring;
 use PDO;
 use Netarium\Actions\ActionInterface;
 use Netarium\Core\ApiException;
+use Netarium\Core\AuditLog;
 use Netarium\Core\OperationGate;
 use Netarium\Core\Request;
 use Netarium\Core\Response;
@@ -59,6 +60,7 @@ class PingAction implements ActionInterface
             $pingGate->release();
         }
 
+        AuditLog::finish('success', ['target_count' => count($targets)], 200);
         Response::json($result);
     }
 }

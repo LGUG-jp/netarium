@@ -88,6 +88,45 @@ Assert-ScriptTest -Name 'Assert-FullSpace rejects when requested bytes exceed dr
     }
 }
 
+Assert-ScriptTest -Name 'Copy-FullImages skips only exact floor plan converter filenames' -Condition {
+    $root = Join-Path ([IO.Path]::GetTempPath()) ('netarium-floorplan-copy-' + [guid]::NewGuid().ToString('N'))
+    $source = Join-Path $root 'source'
+    $destination = Join-Path $root 'destination'
+    New-Item -ItemType Directory -Path $source -Force | Out-Null
+    try {
+        $converterTemp = '.tmp-' + ('a' * 32) + '.png'
+        $unknownTemp = '.tmp-' + ('B' * 32) + '.png'
+        Set-Content -LiteralPath (Join-Path $source $converterTemp) -Value 'partial'
+        Set-Content -LiteralPath (Join-Path $source $unknownTemp) -Value 'unknown'
+        Set-Content -LiteralPath (Join-Path $source 'ready.jpg') -Value 'ready'
+        Copy-FullImages $source $destination -IgnoreFloorPlanTempFiles
+        return (-not (Test-Path -LiteralPath (Join-Path $destination $converterTemp))) -and
+            (Test-Path -LiteralPath (Join-Path $destination $unknownTemp)) -and
+            (Test-Path -LiteralPath (Join-Path $destination 'ready.jpg'))
+    } finally {
+        Remove-Item -LiteralPath $root -Recurse -Force
+    }
+}
+
+Assert-ScriptTest -Name 'Copy-FullImages skips only exact device image scratch filenames' -Condition {
+    $root = Join-Path ([IO.Path]::GetTempPath()) ('netarium-device-image-copy-' + [guid]::NewGuid().ToString('N'))
+    $source = Join-Path $root 'source'
+    $destination = Join-Path $root 'destination'
+    New-Item -ItemType Directory -Path $source -Force | Out-Null
+    try {
+        $scratch = @('proc_img_Ab12Cd', 'proc_img_nh8eb192jcvl5MTZuzZ', 'pro1A2B.tmp')
+        $retained = @('proc_img_Ab12C', 'proc_img_Ab12Cd.png')
+        foreach ($name in ($scratch + $retained)) {
+            Set-Content -LiteralPath (Join-Path $source $name) -Value 'fixture'
+        }
+        Copy-FullImages $source $destination -IgnoreDeviceImageTempFiles
+        $copied = @(Get-ChildItem -LiteralPath $destination -Name | Sort-Object)
+        return ($copied -join ',') -ceq (($retained | Sort-Object) -join ',')
+    } finally {
+        Remove-Item -LiteralPath $root -Recurse -Force
+    }
+}
+
 # 8. Check-install accepts --allow-orphan-images flag and ignores unreferenced images
 Assert-ScriptTest -Name 'check-install accepts --allow-orphan-images flag' -Condition {
     $tempApp = Join-Path ([IO.Path]::GetTempPath()) ('netarium-chk-app-' + [guid]::NewGuid().ToString('N'))
@@ -129,11 +168,10 @@ Assert-ScriptTest -Name 'check-install accepts --allow-orphan-images flag' -Cond
     $targetStorage = Join-Path ([IO.Path]::GetTempPath()) ('netarium-prod-dst-' + [guid]::NewGuid().ToString('N'))
     $workRoot = Join-Path ([IO.Path]::GetTempPath()) ('netarium-prod-work-' + [guid]::NewGuid().ToString('N'))
     $backupDir = Join-Path ([IO.Path]::GetTempPath()) ('netarium-prod-bak-' + [guid]::NewGuid().ToString('N'))
+    $fixtureRoot = Join-Path ([IO.Path]::GetTempPath()) ('netarium-prod-fixture-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $fixtureRoot | Out-Null
     $poolName = 'DefaultAppPool'
     $siteName = 'NetariumAcceptanceSite'
-
-    New-Item -ItemType Directory -Path $workRoot -Force | Out-Null
-    New-Item -ItemType Directory -Path $backupDir -Force | Out-Null
 
     foreach ($str in @($sourceStorage, $targetStorage)) {
         New-Item -ItemType Directory -Path $str -Force | Out-Null
@@ -149,7 +187,7 @@ Assert-ScriptTest -Name 'check-install accepts --allow-orphan-images flag' -Cond
         $php = (Get-Command php.exe -ErrorAction Stop).Source
         $srcDb = Join-Path $sourceStorage 'db/data.sqlite'
         $bootstrap = Join-Path $repoRoot 'bootstrap.php'
-        $initScript = Join-Path $workRoot 'init.php'
+        $initScript = Join-Path $fixtureRoot 'init.php'
         $code = @'
 <?php
 require $argv[2];
@@ -293,7 +331,7 @@ if ($action === 'init' || $action === 'init-legacy') {
         $global:mockSiteState = 'Started'
         $global:mockPoolState = 'Started'
 
-        function Get-Website { param($Name, [string]$ErrorAction) return [pscustomobject]@{ Name = $siteName; PhysicalPath = (Join-Path $repoRoot 'public'); ApplicationPool = $poolName; Bindings = [pscustomobject]@{ Collection = @([pscustomobject]@{ protocol = 'http'; bindingInformation = '127.0.0.1:49249:'; sslFlags = 0; certificateHash = ''; certificateStoreName = '' }) } } }
+        function Get-Website { param($Name, [string]$ErrorAction) return [pscustomobject]@{ Name = $siteName; Id = 1; PhysicalPath = (Join-Path $repoRoot 'public'); ApplicationPool = $poolName; Bindings = [pscustomobject]@{ Collection = @([pscustomobject]@{ protocol = 'http'; bindingInformation = '127.0.0.1:49249:'; sslFlags = 0; certificateHash = ''; certificateStoreName = '' }) } } }
         function Get-WebSiteState { param($Name, [string]$ErrorAction) return [pscustomobject]@{ Value = $global:mockSiteState } }
         function Stop-Website { param($Name, [string]$ErrorAction) $global:mockSiteState = 'Stopped'; $global:mockSiteStops++ }
         function Start-Website { param($Name, [string]$ErrorAction) $global:mockSiteState = 'Started' }
@@ -392,7 +430,6 @@ if ($action === 'init' || $action === 'init-legacy') {
             $env:NETARIUM_DB_FILE = $srcDb
             $before = Get-BackupSourceState $sourceStorage
             $timeoutBackup = Join-Path $workRoot 'drain-timeout'
-            New-Item -ItemType Directory -Path $timeoutBackup | Out-Null
             $global:mockSiteStops = 0; $global:mockPoolStops = 0
             $workerBoundary = (Get-Command Invoke-FullWorker).ScriptBlock
             $script:unexpectedDataCommands = 0
@@ -474,7 +511,6 @@ if ($action === 'init' || $action === 'init-legacy') {
             $env:NETARIUM_STORAGE_DIR = $sourceStorage
             $env:NETARIUM_DB_FILE = $srcDb
             $failedBackup = Join-Path $workRoot 'failed-final-acl'
-            New-Item -ItemType Directory -Path $failedBackup | Out-Null
             $before = Get-BackupSourceState $sourceStorage
             $global:partialZipObserved = $false
             function Set-Acl {
@@ -505,7 +541,7 @@ if ($action === 'init' || $action === 'init-legacy') {
             Assert-ScriptTest -Name ("Production backup rejects " + $case.Name + '; cleans artifacts, preserves source and resumes IIS') -Condition {
                 $caseStorage = Join-Path $workRoot ('source-' + $case.Action)
                 $caseBackup = Join-Path $workRoot ('backup-' + $case.Action)
-                New-Item -ItemType Directory -Path $caseStorage, $caseBackup -Force | Out-Null
+                New-Item -ItemType Directory -Path $caseStorage -Force | Out-Null
                 Copy-Item -Path (Join-Path $sourceStorage '*') -Destination $caseStorage -Recurse -Force
                 $caseDb = Join-Path $caseStorage 'db/data.sqlite'
                 Invoke-BackupFixture $caseDb $case.Action $caseStorage | Out-Null
@@ -528,8 +564,9 @@ if ($action === 'init' || $action === 'init-legacy') {
         Assert-ScriptTest -Name 'Production restore accepts v1.0.1 archive on candidate and rejects candidate archive on v1.0.1 before IIS stop' -Condition {
             $legacyRoot = Join-Path ([IO.Path]::GetTempPath()) ('netarium-prod-v101-' + [guid]::NewGuid().ToString('N'))
             $legacyWork = Join-Path $workRoot 'work-v101'
+            $legacyRestore = Join-Path $legacyWork 'restore'
             $legacyBackup = Join-Path $workRoot 'backup-v101'
-            New-Item -ItemType Directory -Path $legacyRoot, $legacyWork, $legacyBackup -Force | Out-Null
+            New-Item -ItemType Directory -Path $legacyRoot, $legacyWork -Force | Out-Null
             try {
                 $legacySource = $repoRoot
                 if ($env:NETARIUM_BACKUP_V101_ROOT) { $legacySource = $env:NETARIUM_BACKUP_V101_ROOT }
@@ -556,6 +593,7 @@ if ($action === 'init' || $action === 'init-legacy') {
                     param($Name, [string]$ErrorAction)
                     return [pscustomobject]@{
                         Name = $siteName
+                        Id = 1
                         PhysicalPath = (Join-Path $script:compatInstallRoot 'public')
                         ApplicationPool = $poolName
                         Bindings = [pscustomobject]@{ Collection = @([pscustomobject]@{ protocol = 'http'; bindingInformation = '127.0.0.1:49249:'; sslFlags = 0; certificateHash = ''; certificateStoreName = '' }) }
@@ -582,7 +620,7 @@ if ($action === 'init' || $action === 'init-legacy') {
                 $global:mockSiteStops = 0; $global:mockPoolStops = 0
                 $failure = $null
                 try {
-                    Invoke-MaintenanceTestCli (Join-Path $legacyRoot 'scripts/restore-full.ps1') @{ InstallRoot = $legacyRoot; SiteName = $siteName; ApplicationPoolName = $poolName; Archive = $script:productionBackupArchive; WorkRoot = $legacyWork; PhpPath = $php; VerificationUrl = @('http://127.0.0.1:49249/') } | Out-Null
+                    Invoke-MaintenanceTestCli (Join-Path $legacyRoot 'scripts/restore-full.ps1') @{ InstallRoot = $legacyRoot; SiteName = $siteName; ApplicationPoolName = $poolName; Archive = $script:productionBackupArchive; WorkRoot = $legacyRestore; PhpPath = $php; VerificationUrl = @('http://127.0.0.1:49249/') } | Out-Null
                 } catch { $failure = $_.Exception.Message }
                 if (-not $failure -or $failure -notlike '*Incompatible full backup manifest*') { throw "Expected incompatible manifest error, got: $failure" }
                 if ($global:mockSiteStops -ne 0 -or $global:mockPoolStops -ne 0) { throw 'Preflight rejection stopped IIS' }
@@ -598,8 +636,9 @@ if ($action === 'init' || $action === 'init-legacy') {
         $env:NETARIUM_DB_FILE = $oldDb
         Remove-Item -LiteralPath $sourceStorage -Recurse -Force
         Remove-Item -LiteralPath $targetStorage -Recurse -Force
-        Remove-Item -LiteralPath $workRoot -Recurse -Force
-        Remove-Item -LiteralPath $backupDir -Recurse -Force
+        foreach ($directory in @($workRoot, $backupDir, $fixtureRoot)) {
+            if (Test-Path -LiteralPath $directory) { Remove-Item -LiteralPath $directory -Recurse -Force }
+        }
         if ($script:maintenanceFixtureRoot -and (Test-Path -LiteralPath $script:maintenanceFixtureRoot)) {
             Remove-Item -LiteralPath $script:maintenanceFixtureRoot -Recurse -Force
         }

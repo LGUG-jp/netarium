@@ -2,21 +2,12 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { readFile } from 'node:fs/promises';
+import { WorkspaceElement } from './helpers/workspace-dom.mjs';
 
 test('右パネルの経路操作は明細の適用・削除と別グループで、その直前にある', async () => {
     const template = await readFile(new URL('../templates/components/link_panel.php', import.meta.url), 'utf8');
     assert.match(template, /<div id="lp-route-section"[^>]*>[\s\S]*?id="lp-route-edit-btn"[\s\S]*?id="lp-route-auto-btn"[\s\S]*?id="lp-route-help-btn"[\s\S]*?<\/div>\s*<div id="lp-detail-actions" class="panel-actions">/);
     assert.doesNotMatch(template, /lp-route-heading|未適用の入力だけを破棄/);
-
-    const toolbar = await readFile(new URL('../templates/components/canvas_context_toolbar.php', import.meta.url), 'utf8');
-    const help = toolbar.match(/<p id="link-route-help">([^<]+)<\/p>\s*<ul>([\s\S]*?)<\/ul>/);
-    assert.equal(help?.[1], '接続線の区間を選んでドラッグすると、線の位置を動かせます（水平区間は上下、垂直区間は左右）。');
-    assert.deepEqual([...help[2].matchAll(/<li>([^<]+)<\/li>/g)].map(([, line]) => line), [
-        '矢印キーでも移動できます（Shift＋矢印キーで大きく移動）。',
-        '選んだ区間に「折れを追加」「折れを削除」で曲がりを増減できます（最大8点）。',
-        '変更はその場で自動保存されます。「完了」または Esc で調整を終了します。',
-        '手動の調整をすべて元に戻す場合は、右パネルの「自動経路」を押します。'
-    ]);
 });
 
 // DOM操作から本物の保存キューを通し、fetch境界の送信内容を観測する。
@@ -69,6 +60,7 @@ test('リンク経路編集の操作と保存境界', async t => {
             return this.querySelectorAll('*').find(child => index != null && child.dataset.routeSegment === index) ?? null;
         }
         closest(selector) { return selector.split(',').some(part => part.trim() === `#${this.id}`) ? this : null; }
+        matches(selector) { return this.closest(selector) !== null; }
         contains(node) { return this === node || this.children.some(child => child.contains(node)); }
         focus() {
             document.activeElement = this;
@@ -103,6 +95,7 @@ test('リンク経路編集の操作と保存境界', async t => {
     globalThis.Element = globalThis.HTMLElement = Node;
     globalThis.document = {
         body: new Node(), activeElement: null,
+        documentElement: { clientWidth: 1200, clientHeight: 900 },
         getElementById: element, querySelector: () => null, querySelectorAll: () => [],
         createElement: () => new Node(), createElementNS: () => new Node(),
         addEventListener: documentEvents.addEventListener.bind(documentEvents),
@@ -110,6 +103,7 @@ test('リンク経路編集の操作と保存境界', async t => {
     };
     globalThis.window = {
         APP_CONFIG: { user: { isAdmin: true }, csrfToken: 'test-token' }, clearTimeout,
+        innerWidth: 1200, innerHeight: 900, addEventListener() {}, removeEventListener() {},
         setTimeout(fn, delay) { const timer = setTimeout(fn, delay); timer.unref(); return timer; },
         requestAnimationFrame: fn => fn(),
         getComputedStyle: () => ({ display: 'block', visibility: 'visible' })
@@ -134,6 +128,7 @@ test('リンク経路編集の操作と保存境界', async t => {
     const { onKeyDown } = await import('../public/js/canvas/selection.js');
     const { getTopModalContainer, initModalFocusTrap } = await import('../public/js/core/modal-focus.js');
     initModalFocusTrap();
+    const { closeHelpPopover } = await import('../public/js/ui/help-popover.js');
     const { handleCanvasContextToolbarKeydown, showCanvasContextToolbar, finishCanvasContextToolbar } =
         await import('../public/js/ui/canvas-context-toolbar.js');
     let requests = [], hold = false, release = null, remap = false, fail = false;
@@ -182,7 +177,7 @@ test('リンク経路編集の操作と保存境界', async t => {
     t.after(async () => {
         release?.();
         await queue.flushSaveQueue({ silent: true });
-        editor.closeLinkRouteHelp();
+        closeHelpPopover();
         editor.finishLinkRouteEdit(); off(); queue.clearPendingSave();
         for (const [key, descriptor] of original) {
             if (descriptor) Object.defineProperty(globalThis, key, descriptor); else delete globalThis[key];
@@ -190,7 +185,7 @@ test('リンク経路編集の操作と保存境界', async t => {
     });
     const settle = async () => { await queue.flushSaveQueue({ silent: true }); await setImmediate(); };
     const reset = () => {
-        editor.closeLinkRouteHelp();
+        closeHelpPopover();
         editor.finishLinkRouteEdit(); queue.clearPendingSave(); elements.clear(); requests = [];
         hold = false; release = null; remap = false; fail = false; answer = true; confirmations = 0;
         serverData = null; loadRequests = 0;
@@ -238,51 +233,64 @@ test('リンク経路編集の操作と保存境界', async t => {
     const move = y => documentEvents.dispatch('pointermove', { clientY: y });
     const end = (type, position = {}) => documentEvents.dispatch(type ?? 'pointerup', position);
 
-    await t.test('ミニヘルプのESC・Tabは編集を終了せず、閉じると起動元へ戻る', async () => {
+    await t.test('ヘルプはプレビューだけを取り消し、Esc と完了で別々に閉じる', async () => {
         reset();
-        for (const id of ['lp-route-help-btn', 'link-route-help-close-btn']) {
-            elements.set(id, new Node(id));
-        }
-        const overlay = new Node('link-route-help-overlay');
-        const dialog = new Node('link-route-help-dialog');
-        dialog.setAttribute('role', 'dialog'); dialog.setAttribute('tabindex', '-1');
-        dialog.append(element('link-route-help-close-btn'));
-        overlay.hidden = true; overlay.append(dialog); elements.set(overlay.id, overlay);
-        document.body.replaceChildren(element('lp-route-help-btn'), element('canvas-context-toolbar'), overlay);
+        const opener = new WorkspaceElement('button', 'lp-route-help-btn');
+        const popover = new WorkspaceElement('section', 'link-route-help-popover');
+        const close = new WorkspaceElement('button');
+        close.className = 'modal-close-btn';
+        popover.hidden = true;
+        popover.append(close);
+        opener.setAttribute('aria-controls', popover.id);
+        opener.getBoundingClientRect = () => ({ left: 900, top: 350, right: 980, bottom: 380, width: 80, height: 30 });
+        popover.getBoundingClientRect = () => ({ left: 0, top: 0, width: 360, height: 190 });
+        const host = new WorkspaceElement('div');
+        host.append(opener, popover);
+        document.body.replaceChildren(host, element('canvas-context-toolbar'));
+        elements.set(opener.id, opener);
+        elements.set(popover.id, popover);
         editor.initLinkRouteEditor();
+        const escape = () => onKeyDown({ key: 'Escape', preventDefault() {}, stopImmediatePropagation() {} });
 
-        const originalRoute = structuredClone(appState.viewLinkRoutes);
-        element('lp-route-help-btn').focus(); element('lp-route-help-btn').dispatch('click');
-        assert.deepEqual(appState.viewLinkRoutes, originalRoute); assert.equal(requests.length, 0);
-        assert.equal(getTopModalContainer(), overlay);
-        await onKeyDown({ key: 'Escape', preventDefault() {}, stopImmediatePropagation() {} });
-        assert.equal(overlay.hidden, true); assert.equal(document.activeElement, element('lp-route-help-btn'));
+        await opener.click();
+        assert.equal(popover.hidden, false);
+        assert.equal(getTopModalContainer(), null);
+        await escape();
+        assert.equal(popover.hidden, true);
+        assert.equal(document.activeElement, opener);
+        assert.deepEqual(appState.viewLinkRoutes, []);
 
         start(); await settle();
+        assert.equal(segment().getAttribute('aria-describedby'), 'link-route-help');
         const savedRoute = structuredClone(appState.viewLinkRoutes), saves = requests.length;
         beginDrag(); move(20);
         assert.ok(editor.getLinkRoutePreview());
         element('lp-label').value = '未適用属性';
-        element('lp-route-help-btn').focus(); element('lp-route-help-btn').dispatch('click');
-        assert.equal(document.activeElement, element('link-route-help-close-btn'));
+        await opener.click();
+        assert.equal(document.activeElement, close);
         assert.equal(editor.getLinkRoutePreview(), null);
         end(); // ヘルプ表示前のpointerupが届いても確定しない。
-        element('link-route-help-close-btn').focus();
         let trapped = false;
-        documentEvents.dispatch('keydown', { key: 'Tab', preventDefault() { trapped = true; } });
-        assert.equal(trapped, true); assert.equal(document.activeElement, element('link-route-help-close-btn'));
-        await onKeyDown({ key: 'Escape', preventDefault() {}, stopImmediatePropagation() {} });
-        assert.equal(getTopModalContainer(), null); assert.equal(document.activeElement, element('lp-route-help-btn'));
+        await documentEvents.dispatch('keydown', { key: 'Tab', preventDefault() { trapped = true; } });
+        assert.equal(trapped, false);
+        await escape();
+        assert.equal(popover.hidden, true);
+        assert.equal(document.activeElement, opener);
         assert.equal(element('canvas-context-toolbar').hidden, false);
-        assert.deepEqual(appState.viewLinkRoutes, savedRoute); assert.equal(requests.length, saves);
+        assert.deepEqual(appState.viewLinkRoutes, savedRoute);
+        assert.equal(requests.length, saves);
         assert.equal(element('lp-label').value, '未適用属性');
 
         segment().dispatch('pointerdown'); move(30); end(); await settle();
         assert.equal(points().length, 2);
-        element('lp-route-help-btn').focus(); element('lp-route-help-btn').dispatch('click');
-        element('link-route-help-close-btn').dispatch('click');
-        assert.equal(overlay.hidden, true); assert.equal(document.activeElement, element('lp-route-help-btn'));
-        await onKeyDown({ key: 'Escape', preventDefault() {}, stopImmediatePropagation() {} });
+        await opener.click();
+        await close.click();
+        assert.equal(popover.hidden, true);
+        assert.equal(document.activeElement, opener);
+
+        await opener.click();
+        await element('link-route-finish-btn').dispatch('click');
+        assert.equal(popover.hidden, true);
         assert.equal(element('canvas-context-toolbar').hidden, true);
     });
 

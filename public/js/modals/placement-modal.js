@@ -438,13 +438,11 @@ export function updatePlacementManagerImpact() {
         return;
     }
 
-    const changes =
-        getPlacementManagerChanges();
-
-    impact.textContent =
-        `追加 ${changes.addedViewIds.length}件 / ` +
-        `解除 ${changes.removedViewIds.length}件 / ` +
-        '共通接続は保持されます';
+    const { addedViewIds, removedViewIds } = getPlacementManagerChanges();
+    impact.textContent = addedViewIds.length || removedViewIds.length
+        ? `追加 ${addedViewIds.length}件 / 解除 ${removedViewIds.length}件` +
+            (removedViewIds.length ? ' / 共通接続と手動経路は保持されます' : '')
+        : '';
 }
 
 

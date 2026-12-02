@@ -1,38 +1,112 @@
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory = $true)]
+    [ValidateNotNullOrEmpty()]
     [string]$SourcePath,
-    [Parameter(Mandatory = $true)]
+    [ValidateNotNullOrEmpty()]
     [string]$InstallRoot,
-    [Parameter(Mandatory = $true)]
+    [ValidateNotNullOrEmpty()]
+    [ValidatePattern('\A[A-Za-z0-9._ -]{1,64}\z')]
     [string]$SiteName,
-    [Parameter(Mandatory = $true)]
+    [ValidateNotNullOrEmpty()]
+    [ValidatePattern('\A[A-Za-z0-9._ -]{1,64}\z')]
     [string]$ApplicationPoolName,
-    [Parameter(Mandatory = $true)]
+    [ValidateNotNullOrEmpty()]
     [string]$PhpCgiPath,
-    [Parameter(Mandatory = $true)]
+    [ValidateNotNullOrEmpty()]
     [Alias('BaseUrl')]
     [string]$VerificationUrl,
     [int]$DrainTimeoutSeconds = 120,
     [string]$RollbackRoot,
     # Optional per-binding maintenance URLs; normal post-update verification keeps VerificationUrl.
-    [string[]]$MaintenanceVerificationUrl = @()
+    [string[]]$MaintenanceVerificationUrl = @(),
+    [switch]$NonInteractive,
+    [switch]$PlanOnly
 )
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
 . (Join-Path $PSScriptRoot 'full-backup-common.ps1')
 
+function Assert-NetariumIisServicesRunning {
+    $requiredServices = @(
+        [pscustomobject]@{ Name = 'WAS'; DisplayName = 'Windows Process Activation Service' },
+        [pscustomobject]@{ Name = 'W3SVC'; DisplayName = 'World Wide Web Publishing Service' }
+    )
+    $unavailable = @()
+    foreach ($required in $requiredServices) {
+        $service = Get-Service -Name $required.Name -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $service) {
+            $unavailable += "$($required.Name) ($($required.DisplayName)): NotFound"
+        } elseif ([string]$service.Status -ne 'Running') {
+            $unavailable += "$($required.Name) ($($required.DisplayName)): $($service.Status)"
+        }
+    }
+    if ($unavailable.Count -gt 0) {
+        throw "Required IIS service(s) are not running ($($unavailable -join '; ')). Start the required service(s) and re-run update.ps1."
+    }
+}
+
+function Get-NetariumErrorMessage {
+    param($ErrorRecord)
+
+    if ($null -eq $ErrorRecord) {
+        return ''
+    }
+    if ($ErrorRecord.PSObject.Properties['Exception'] -and $null -ne $ErrorRecord.Exception -and
+        $ErrorRecord.Exception.PSObject.Properties['Message']) {
+        return [string]$ErrorRecord.Exception.Message
+    }
+    return [string]$ErrorRecord
+}
+
+function Format-NetariumFailureDetails {
+    param(
+        $ErrorRecord,
+        [string]$Label = ''
+    )
+
+    $prefix = if ([string]::IsNullOrWhiteSpace($Label)) { '' } else { "$Label " }
+    $invocation = if ($null -ne $ErrorRecord -and $ErrorRecord.PSObject.Properties['InvocationInfo']) {
+        $ErrorRecord.InvocationInfo
+    } else {
+        $null
+    }
+    $scriptName = if ($invocation -and $invocation.PSObject.Properties['ScriptName'] -and
+        -not [string]::IsNullOrWhiteSpace([string]$invocation.ScriptName)) {
+        [string]$invocation.ScriptName
+    } else {
+        '<unknown>'
+    }
+    $lineNumber = if ($invocation -and $invocation.PSObject.Properties['ScriptLineNumber'] -and
+        [int]$invocation.ScriptLineNumber -gt 0) {
+        [string]$invocation.ScriptLineNumber
+    } else {
+        '<unknown>'
+    }
+    $stackTrace = if ($null -ne $ErrorRecord -and $ErrorRecord.PSObject.Properties['ScriptStackTrace'] -and
+        -not [string]::IsNullOrWhiteSpace([string]$ErrorRecord.ScriptStackTrace)) {
+        [string]$ErrorRecord.ScriptStackTrace
+    } else {
+        '<unavailable>'
+    }
+
+    return @(
+        "${prefix}Error location: ${scriptName}:${lineNumber}",
+        "${prefix}Script stack trace:",
+        $stackTrace
+    ) -join [Environment]::NewLine
+}
+
 function Get-NetariumUpdatePhpCli {
     param([Parameter(Mandatory = $true)][string]$CgiPath)
 
-    $command = Get-Command php -ErrorAction SilentlyContinue
-    if ($command) {
-        return $command.Source
-    }
     $candidate = Join-Path (Split-Path -Parent $CgiPath) 'php.exe'
     if (Test-Path -LiteralPath $candidate -PathType Leaf) {
         return $candidate
+    }
+    $command = Get-Command php -ErrorAction SilentlyContinue
+    if ($command) {
+        return $command.Source
     }
     throw 'PHP CLI executable is required for update preflight and health checks.'
 }
@@ -107,15 +181,20 @@ function Replace-NetariumProgramManifest {
         [Parameter(Mandatory = $true)][string]$InstallRoot
     )
 
+    Assert-NetariumNoReparsePoint -Path $StagedRoot -Recurse
+    Assert-NetariumNoReparsePoint -Path $InstallRoot
+
     $offlinePath = Join-Path $InstallRoot 'public\app_offline.htm'
     $offlineContent = $null
     if (Test-Path -LiteralPath $offlinePath -PathType Leaf) {
+        Assert-NetariumNoReparsePoint -Path $offlinePath
         $offlineContent = [System.IO.File]::ReadAllBytes($offlinePath)
     }
 
     foreach ($relativePath in $script:NetariumReleaseManifest.Directories) {
         $target = Join-Path $InstallRoot $relativePath
         if (Test-Path -LiteralPath $target) {
+            Assert-NetariumNoReparsePoint -Path $target -Recurse
             Remove-Item -LiteralPath $target -Recurse -Force -ErrorAction Stop
         }
         Copy-Item -LiteralPath (Join-Path $StagedRoot $relativePath) -Destination $target -Recurse -Force -ErrorAction Stop
@@ -125,6 +204,7 @@ function Replace-NetariumProgramManifest {
         $windowsPath = $relativePath -replace '/', '\'
         $target = Join-Path $InstallRoot $windowsPath
         if (Test-Path -LiteralPath $target) {
+            Assert-NetariumNoReparsePoint -Path $target
             Remove-Item -LiteralPath $target -Force -ErrorAction Stop
         }
         New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force | Out-Null
@@ -217,14 +297,8 @@ function Assert-NetariumUpdateHttpState {
 }
 
 
-$installRootPath = ConvertTo-NetariumAbsolutePath -Path $InstallRoot
-if (-not $RollbackRoot) {
-    $RollbackRoot = $installRootPath + '-rollback'
-}
-$rollbackRootPath = ConvertTo-NetariumAbsolutePath -Path $RollbackRoot
-$storagePath = Join-Path $installRootPath 'data'
-$publicPath = Join-Path $installRootPath 'public'
-$stagingPath = $installRootPath + '.staging-' + [Guid]::NewGuid().ToString('N')
+$context = $null
+$stagingPath = $null
 $lock = $null
 $worker = $null
 $maintenance = $null
@@ -237,9 +311,57 @@ $restored = $false
 try {
     Assert-Administrator
     Assert-WebAdministration
+    Assert-NetariumIisServicesRunning
+    $useDiscovery = -not ($SourcePath -and $InstallRoot -and $SiteName -and $ApplicationPoolName -and $PhpCgiPath -and $VerificationUrl)
+    if ($useDiscovery) {
+        if (-not $SourcePath) { $SourcePath = Split-Path -Parent $PSScriptRoot }
+        $context = Get-NetariumDeploymentContext -SiteName $SiteName -InstallRoot $InstallRoot `
+            -ApplicationPoolName $ApplicationPoolName -PhpCgiPath $PhpCgiPath -VerificationUrl $VerificationUrl `
+            -MaintenanceVerificationUrl $MaintenanceVerificationUrl -NonInteractive:$NonInteractive
+        if (-not $context) { Write-NetariumOperationResult 'Update' 'cancelled'; exit 0 }
+        $InstallRoot = $context.InstallRoot
+        $SiteName = $context.SiteName
+        $ApplicationPoolName = $context.ApplicationPoolName
+        $PhpCgiPath = $context.PhpCgiPath
+    } else {
+        $context = Get-NetariumExplicitDeploymentTarget $SiteName (ConvertTo-NetariumAbsolutePath $InstallRoot) $ApplicationPoolName `
+            -VerificationUrl $VerificationUrl -MaintenanceVerificationUrl $MaintenanceVerificationUrl
+    }
+    if ($context.Running) {
+        $VerificationUrl = $context.VerificationUrl
+        $MaintenanceVerificationUrl = @($context.MaintenanceVerificationUrl)
+    } else {
+        $MaintenanceVerificationUrl = @()
+    }
+    $installRootPath = ConvertTo-NetariumAbsolutePath -Path $InstallRoot
+    if (-not $RollbackRoot) { $RollbackRoot = $installRootPath + '-rollback' }
+    $rollbackRootPath = ConvertTo-NetariumAbsolutePath -Path $RollbackRoot
+    $storagePath = Join-Path $installRootPath 'data'
+    $publicPath = Join-Path $installRootPath 'public'
     Assert-SafeDeploymentPaths -SourcePath $SourcePath -InstallRoot $installRootPath -RollbackRoot $rollbackRootPath | Out-Null
     $release = Assert-ReleaseLayout -SourcePath $SourcePath
-    $phpPath = Get-NetariumUpdatePhpCli -CgiPath $PhpCgiPath
+    Assert-NetariumNoReparsePoint -Path $release.Root -Recurse
+    Assert-NetariumNoReparsePoint -Path $installRootPath
+    Assert-NetariumNoReparsePoint -Path $storagePath
+    $verificationSource = if ($context -and $context.Running) { 'detected' }
+    Write-NetariumParameterSources -Explicit @($PSBoundParameters.Keys) -Fields ([ordered]@{
+        SourcePath = 'default'; InstallRoot = 'detected'; SiteName = 'detected'; ApplicationPoolName = 'detected'
+        PhpCgiPath = 'detected'; RollbackRoot = 'default'; VerificationUrl = $verificationSource
+        MaintenanceVerificationUrl = $verificationSource; DrainTimeoutSeconds = 'default'
+    })
+    Assert-NetariumNoReparsePoint -Path $rollbackRootPath
+    $phpPath = if ($useDiscovery) { $context.PhpPath } else { Get-NetariumUpdatePhpCli -CgiPath $PhpCgiPath }
+    Write-Host "Update source: $($release.Root)"
+    Write-NetariumOperationTarget 'Update' $SiteName $ApplicationPoolName $installRootPath
+    Write-Host "PHP CGI: $PhpCgiPath; PHP CLI: $phpPath; rollback root: $rollbackRootPath"
+    if ($context.Running) { Write-Host "Verification: $VerificationUrl" }
+    Write-FullMaintenancePlan $context $MaintenanceVerificationUrl
+    Write-Host 'The update replaces release files and can migrate the database.'
+    if ($PlanOnly) { Write-NetariumOperationResult 'Update' 'previewed'; exit 0 }
+    if ($useDiscovery -and -not $NonInteractive -and (Read-NetariumPrompt 'Proceed with update? [y/N]') -ine 'y') {
+        Write-NetariumOperationResult 'Update' 'cancelled'
+        exit 0
+    }
     Assert-NetariumPowerShellSyntax -Root $release.Root
     Assert-NetariumPhpSyntax -Root $release.Root -PhpPath $phpPath
     $passwordProbe = Join-Path $release.Root 'scripts/check-password-runtime.php'
@@ -247,6 +369,18 @@ try {
     Assert-NetariumArgon2Runtime -PhpPath $PhpCgiPath -ProbePath $passwordProbe -Cgi | Out-Null
 
     $lock = Enter-NetariumMaintenanceLock $installRootPath
+    $current = if ($useDiscovery) {
+        Get-NetariumDeploymentContext -SiteName $SiteName -InstallRoot $installRootPath `
+            -ApplicationPoolName $ApplicationPoolName -PhpCgiPath $PhpCgiPath -VerificationUrl $VerificationUrl `
+            -MaintenanceVerificationUrl $MaintenanceVerificationUrl -NonInteractive
+    } else {
+        Get-NetariumExplicitDeploymentTarget $SiteName $installRootPath $ApplicationPoolName `
+            -VerificationUrl $VerificationUrl -MaintenanceVerificationUrl $MaintenanceVerificationUrl
+    }
+    Assert-NetariumDeploymentTargetUnchanged $context $current
+    if ($context.Running) {
+        Assert-NetariumVerificationConnection -Urls @(($MaintenanceVerificationUrl + @($VerificationUrl)) | Select-Object -Unique)
+    }
     $state = Get-IisState -SiteName $SiteName -ApplicationPoolName $ApplicationPoolName -PhpCgiPath $PhpCgiPath
     if (-not $state.SiteExists -or -not $state.AppPoolExists) {
         throw 'The live IIS site and application pool are required for an update.'
@@ -261,11 +395,11 @@ try {
         throw 'The live IIS site root is not InstallRoot/public.'
     }
 
+    $stagingPath = $installRootPath + '.staging-' + [Guid]::NewGuid().ToString('N')
     Copy-NetariumUpdateManifest -SourceRoot $release.Root -DestinationRoot $stagingPath
     $maintenance = Set-NetariumMaintenance -SiteName $SiteName -PublicRoot $publicPath -ApplicationPoolName $ApplicationPoolName -Lock $lock
     $maintenancePayload = $maintenance
-    $maintenanceUrls = if ($MaintenanceVerificationUrl.Count) { $MaintenanceVerificationUrl } else { @($VerificationUrl) }
-    Wait-NetariumMaintenanceReady $maintenance $maintenanceUrls
+    Wait-NetariumMaintenanceReady $maintenance $MaintenanceVerificationUrl
     if ($maintenance.PoolState -eq 'Started') { Wait-NetariumRequestDrain -ApplicationPoolName $ApplicationPoolName -TimeoutSeconds $DrainTimeoutSeconds }
     $drainCompleted = $true
     $worker = Start-FullWorker $phpPath $installRootPath
@@ -288,10 +422,15 @@ try {
         Assert-NetariumUpdateHttpState -VerificationUrl $VerificationUrl
         & (Join-Path $PSScriptRoot 'verify-security.ps1') -VerificationUrl $VerificationUrl
     }
-    Remove-Item -LiteralPath $stagingPath -Recurse -Force -ErrorAction Stop
-    Write-Host "Netarium update completed. Rollback snapshot: $snapshotPath" -ForegroundColor Green
+    try {
+        Remove-Item -LiteralPath $stagingPath -Recurse -Force -ErrorAction Stop
+    } catch {
+        Write-Warning "Update succeeded, but the staging directory could not be removed: $stagingPath"
+    }
+    Write-NetariumOperationResult 'Update' 'completed' "Rollback snapshot: $snapshotPath"
     exit 0
 } catch {
+    Write-NetariumOperationResult 'Update' 'failed'
     $failure = $_
     $rollbackFailure = $null
 
@@ -334,18 +473,39 @@ try {
         } catch { $rollbackFailure = $_ }
     }
 
-    if (Test-Path -LiteralPath $stagingPath) {
+    if ($stagingPath -and (Test-Path -LiteralPath $stagingPath)) {
         Remove-Item -LiteralPath $stagingPath -Recurse -Force -ErrorAction SilentlyContinue
     }
 
+    $failureMessage = Get-NetariumErrorMessage -ErrorRecord $failure
     if ($rollbackFailure) {
-        Write-Error "Update failed at stage with snapshot ${snapshotPath}; rollback failed: $($rollbackFailure.Exception.Message). PHP remains blocked and the snapshot must be restored manually."
+        $rollbackMessage = Get-NetariumErrorMessage -ErrorRecord $rollbackFailure
+        $originalDetails = Format-NetariumFailureDetails -ErrorRecord $failure -Label 'Original'
+        $rollbackDetails = Format-NetariumFailureDetails -ErrorRecord $rollbackFailure -Label 'Rollback'
+        Write-Error (@(
+            "Update failed at stage with snapshot ${snapshotPath}; rollback failed: ${rollbackMessage}. PHP remains blocked and the snapshot must be restored manually.",
+            "Original error: $failureMessage",
+            $originalDetails,
+            $rollbackDetails
+        ) -join [Environment]::NewLine)
     } elseif ($restored) {
-        Write-Error "Update failed; rollback completed from snapshot ${snapshotPath}: $($failure.Exception.Message)"
+        $failureDetails = Format-NetariumFailureDetails -ErrorRecord $failure
+        Write-Error (@(
+            "Update failed; rollback completed from snapshot ${snapshotPath}: $failureMessage",
+            $failureDetails
+        ) -join [Environment]::NewLine)
     } elseif (-not $restored -and $maintenance) {
-        Write-Error "Update failed with maintenance active. Snapshot: ${snapshotPath}. Stage: $($failure.Exception.Message)"
+        $failureDetails = Format-NetariumFailureDetails -ErrorRecord $failure
+        Write-Error (@(
+            "Update failed with maintenance active. Snapshot: ${snapshotPath}. Stage: $failureMessage",
+            $failureDetails
+        ) -join [Environment]::NewLine)
     } elseif (-not $restored) {
-        Write-Error "Update failed: $($failure.Exception.Message)"
+        $failureDetails = Format-NetariumFailureDetails -ErrorRecord $failure
+        Write-Error (@(
+            "Update failed: $failureMessage",
+            $failureDetails
+        ) -join [Environment]::NewLine)
     }
     exit 1
 } finally {

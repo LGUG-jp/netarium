@@ -1,7 +1,9 @@
 import { DEVICE_TYPES } from '../core/constants.js';
 import { appState } from '../core/state.js';
 import { getDefaultDeviceName } from '../core/device-defaults.js';
+import { validateDeviceValues } from '../core/device-validation.js';
 import { createDeviceTypePicker, closeDeviceTypePicker } from './device-type-picker.js';
+import { setInputError } from './field-errors.js';
 
 export function createRackDeviceInput({
     idPrefix, deviceId = null, getDevices = () => appState.devices,
@@ -103,10 +105,35 @@ export function createRackDeviceInput({
     const name = field(fresh, '機器名', document.createElement('input'), 'name');
     name.type = 'text';
     name.value = getDefaultDeviceName(type.value);
-    name.maxLength = 100;
     const ip = field(fresh, 'IPアドレス（任意）', document.createElement('input'), 'ip');
     ip.type = 'text';
-    ip.maxLength = 45;
+    function createFieldError(input) {
+        const error = document.createElement('p');
+        error.id = `${input.id}-error`;
+        error.className = 'form-error';
+        error.hidden = true;
+        error.setAttribute('aria-live', 'polite');
+        input.parentElement.appendChild(error);
+        let current = '';
+        return (message = '') => {
+            if (current === message) return;
+            current = message;
+            setInputError(input, error, message);
+        };
+    }
+    const showNameError = createFieldError(name);
+    const showIpError = createFieldError(ip);
+    const readValues = () => ({ name: name.value.trim() || getDefaultDeviceName(type.value), ip: ip.value.trim() });
+    function validateNewDevice({ focusInvalid = false } = {}) {
+        const errors = mode === 'new' ? validateDeviceValues(readValues()).errors : {};
+        showNameError(errors.name);
+        showIpError(errors.ip);
+        if (focusInvalid) {
+            if (errors.name) name.focus();
+            else if (errors.ip) ip.focus();
+        }
+        return Object.keys(errors).length === 0;
+    }
     let acceptedType = type.value;
     let acceptedName = name.value;
     let acceptedIp = ip.value;
@@ -329,10 +356,10 @@ export function createRackDeviceInput({
         if (disabled) hideCandidates();
     }
     return {
-        element, selectionDetails, search, filter, type, name, ip, hideCandidates, reset, setDisabled,
+        element, selectionDetails, search, filter, type, hideCandidates, reset, setDisabled, validateNewDevice,
         get candidatesOpen() { return candidatesOpen; },
         get selectedId() { return selectedId; },
         get mode() { return mode; },
-        get values() { return { name: name.value.trim() || getDefaultDeviceName(type.value), ip: ip.value.trim() }; }
+        get values() { return readValues(); }
     };
 }

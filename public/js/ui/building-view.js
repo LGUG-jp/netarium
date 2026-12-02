@@ -514,8 +514,14 @@ function isolate(state) {
     const visit = parent => {
         for (const child of parent.children) {
             if (allowed.includes(child)) continue;
-            if (allowed.some(node => child.contains(node))) visit(child);
-            else if (!child.inert && !['SCRIPT', 'STYLE', 'LINK'].includes(child.tagName)) {
+            if (allowed.some(node => child.contains(node))) {
+                const tabindex = child.getAttribute('tabindex');
+                if (tabindex != null && tabindex.trim() !== '' && Number(tabindex) >= 0) {
+                    state.tabIndices.push([child, tabindex]);
+                    child.setAttribute('tabindex', '-1');
+                }
+                visit(child);
+            } else if (!child.inert && !['SCRIPT', 'STYLE', 'LINK'].includes(child.tagName)) {
                 child.inert = true; state.inert.push(child);
             }
         }
@@ -541,6 +547,7 @@ function dismiss(state) {
     state.host.scrollLeft = state.scrollLeft;
     state.host.scrollTop = state.scrollTop;
     for (const node of state.inert) node.inert = false;
+    for (const [node, value] of state.tabIndices) node.setAttribute('tabindex', value);
     current = null;
     document.removeEventListener('keydown', keyboardShield, true);
     if (!getTopModalContainer()) state.previousFocus?.focus?.({ preventScroll: true });
@@ -570,7 +577,7 @@ export async function openBuildingView(buildingId) {
         camera: { ...DEFAULT_CAMERA }, autoFit: true, value: { ...IDENTITY_TRANSFORM },
         starts: new Map(), busy: false, dirty: false, invalid: false, adjusting: false,
         unconfirmed: null, reapply: false, reapplyNotice: '', saveFailed: false, unavailable: false,
-        gesture: null, inert: [], images: new Map(), previousFocus: document.activeElement,
+        gesture: null, inert: [], tabIndices: [], images: new Map(), previousFocus: document.activeElement,
         host, scrollLeft: host.scrollLeft, scrollTop: host.scrollTop };
     state.showConnections = true;
     state.selectedFloorOnly = false;
@@ -739,7 +746,7 @@ export async function openBuildingView(buildingId) {
     pan.setAttribute('aria-controls', panArrows.id);
     pan.setAttribute('aria-keyshortcuts', 'ArrowLeft ArrowRight ArrowUp ArrowDown');
     pan.setAttribute('aria-description', 'フォーカス中は矢印キーでも移動できます。');
-    pan.title = '空白ドラッグで移動（矢印キーでも移動）';
+    pan.title = 'ドラッグで移動（位置合わせ中の選択階は除く。矢印キーでも移動）';
     const move = (dx, dy) => {
         if (!usable(state) || state.gesture) return;
         panCamera(state, state.camera, dx, dy);
@@ -1307,8 +1314,9 @@ function draw(state) {
             const { offsetX, topZ } = state.frame.buildings.get(id);
             const { x, y } = projectBuildingPoint({ x: offsetX, y: 0 }, topZ, state.camera, state.frame, dimensions);
             const stackTop = stacks.get(id).top;
+            const anchorTop = Number.isFinite(stackTop) ? stackTop : y;
             const rawY = Math.min(y, stackTop - 8);
-            const label = svgElement('text', { x, y: stackTop > 0 ? Math.max(16, rawY) : rawY,
+            const label = svgElement('text', { x, y: anchorTop > 0 ? Math.max(16, rawY) : rawY,
                 class: 'building-floor-label building-name-label' });
             label.textContent = name;
             labels.append(label);

@@ -28,7 +28,7 @@ import {
 } from '../ui/device-images.js';
 import { showToast } from '../ui/toast.js';
 import { markDirty } from '../ui/status-bar.js';
-import { openPingHelpDialog } from './ping-help-modal.js';
+import { closeHelpPopover, toggleHelpPopover } from '../ui/help-popover.js';
 import { createDeviceConfigTab } from './device-config-modal.js';
 import { createLedgerPortTab } from './ledger-port-tab.js';
 import { legacyVlansForDevice } from '../core/legacy-link-vlans.js';
@@ -324,16 +324,22 @@ export function createLedgerDeviceSheet({
         const focusedIpIndex = focused?.dataset?.ipIndex;
         const focusedIpField = focused?.dataset?.ipField;
         const focusedPortField = focused?.closest('.ledger-sheet-panel-ports');
-        const ipsExpanded = body.dataset.deviceId === String(device.id) &&
+        const focusedPortHelpId = focusedPortField && focused.closest('.help-popover')?.id;
+        const focusedPingHelp = focused?.id === 'ledger-sheet-ping-help-btn' ||
+            focused?.closest('#ping-help-popover');
+        const sameDevice = body.dataset.deviceId === String(device.id);
+        const ipsExpanded = sameDevice &&
             body.querySelector('.device-ip-editor')?.dataset.expanded === 'true';
         const selectionStart = typeof focused?.selectionStart === 'number' ? focused.selectionStart : null;
         const selectionEnd = typeof focused?.selectionEnd === 'number' ? focused.selectionEnd : null;
-        if (body.dataset.deviceId !== String(device.id)) portTab.clear();
+        if (sameDevice) portTab.closeHelp();
+        else portTab.clear();
         closeDeviceTypePicker();
+        closeHelpPopover({ triggerId: 'ledger-sheet-ping-help-btn' });
         body.replaceChildren();
         const tabs = document.getElementById('ledger-sheet-tabs');
         const isAdmin = isCurrentUserAdmin();
-        const previousTab = body.dataset.deviceId === String(device.id) ||
+        const previousTab = sameDevice ||
             (!overlay.hidden && ['config', 'ports'].includes(body.dataset.activeTab))
             ? (body.dataset.activeTab || 'primary')
             : 'primary';
@@ -350,6 +356,8 @@ export function createLedgerDeviceSheet({
         let configPanel = null;
         function activateTab(index) {
             const target = tabDefs[index] || tabDefs[0];
+            if (target.key !== 'secondary') closeHelpPopover({ triggerId: 'ledger-sheet-ping-help-btn' });
+            if (target.key !== 'ports') portTab.closeHelp();
             body.dataset.activeTab = target.key;
             if (target.key === 'ports') portTab.mount(panels[index], Number(device.id));
             panels.forEach((panel, i) => { panel.hidden = i !== index; });
@@ -655,8 +663,9 @@ export function createLedgerDeviceSheet({
         pingHelpButton.className = 'btn btn-tertiary btn-sm';
         pingHelpButton.textContent = 'Ping結果について';
         pingHelpButton.setAttribute('aria-haspopup', 'dialog');
-        pingHelpButton.setAttribute('aria-controls', 'ping-help-dialog');
-        pingHelpButton.addEventListener('click', openPingHelpDialog);
+        pingHelpButton.setAttribute('aria-controls', 'ping-help-popover');
+        pingHelpButton.setAttribute('aria-expanded', 'false');
+        pingHelpButton.addEventListener('click', event => toggleHelpPopover(event.currentTarget));
         panels[1].appendChild(createSheetSection('監視・疎通状態', monTable, pingHelpButton));
 
         // ⑥ 備考セクション
@@ -857,8 +866,13 @@ export function createLedgerDeviceSheet({
                     try { input.setSelectionRange(selectionStart, selectionEnd); } catch (_) {}
                 }
             }
-        } else if (focusedPortField && body.dataset.activeTab === 'ports' && focused.isConnected) {
-            focused.focus();
+        } else if (focusedPortField && body.dataset.activeTab === 'ports') {
+            const target = focusedPortHelpId
+                ? body.querySelector(`[aria-controls="${focusedPortHelpId}"]`)
+                : focused;
+            if (target?.isConnected) target.focus();
+        } else if (sameDevice && focusedPingHelp && body.dataset.activeTab === 'secondary') {
+            pingHelpButton.focus();
         }
     }
 
@@ -895,7 +909,11 @@ export function createLedgerDeviceSheet({
         renderLedgerDeviceSheet, focusLedgerSheetField, triggerSheetImageUpload,
         commitSheetDraft, confirmSheetNavigation, confirmOpenPortsTab,
         isSheetTabBusy, openSheetConnection: portTab.openConnection,
-        clearSheetTabs: () => { configTab.clear(); portTab.clear(); },
+        clearSheetTabs: () => {
+            closeHelpPopover({ triggerId: 'ledger-sheet-ping-help-btn' });
+            configTab.clear();
+            portTab.clear();
+        },
         closeConfigMoreMenu: () => configTab.closeMoreMenu({ restoreFocus: true }),
         remapConfigDeviceId: mapped => configTab.remapDeviceId(mapped),
         getConfigLoadPromise: () => configTab.getLoadPromise(),

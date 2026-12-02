@@ -71,7 +71,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\setup-iis.ps1 `
 
 ### 特に重要な注意点
 - 管理者権限の PowerShell で実行してください。
-- 前提条件として、IIS（CGI / FastCGI 含む）、PHP 8.5.5以上（必要な拡張機能有効化済み）、URL Rewrite、有効な証明書（HTTPS利用時）が準備されている必要があります。
+- IIS（CGI / FastCGI 含む）と PHP・SQLite・必須拡張は [配備ガイドの前提条件](deployment.md#前提条件)に従って準備してください。URL Rewrite と、HTTPS 利用時は有効な証明書も用意してください。
 - 本番環境では原則として HTTPS を使用してください。HTTP は閉域・隔離環境かつリスク受容が承認された場合に限られます。
 
 ### 詳細ドキュメント

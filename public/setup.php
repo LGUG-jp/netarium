@@ -40,6 +40,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $error === '') {
         $receivedToken === '' ||
         !hash_equals($expectedToken, $receivedToken)
     ) {
+        recordAccessDenial('invalid_csrf');
         $error = '画面の有効期限が切れました。再読み込みしてください';
     } else {
         $username = trim((string)($_POST['username'] ?? ''));

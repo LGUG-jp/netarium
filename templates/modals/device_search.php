@@ -36,21 +36,5 @@
                 role="group"
                 aria-label="機器の表示先ビュー"
             ></div>
-
-            <footer class="placement-manager-footer">
-                <p>
-                    機器を表示するビューを選択してください。
-                </p>
-
-                <div>
-                    <button
-                        type="button"
-                        class="btn btn-cancel"
-                        id="close-device-search-view-selector-btn-2"
-                    >
-                        キャンセル
-                    </button>
-                </div>
-            </footer>
         </section>
     </div>

@@ -10,6 +10,7 @@ require_once dirname(__DIR__) . '/bootstrap.php';
 
 use Netarium\Core\ApiException;
 use Netarium\Core\OperationGate;
+use Netarium\Services\DeviceImage\DeviceImageService;
 
 requirePageAuthentication();
 if (session_status() === PHP_SESSION_ACTIVE) {
@@ -109,30 +110,59 @@ try {
     // サムネイル配信 (size=thumb)
     if ($size === 'thumb' && extension_loaded('gd')) {
         $thumbDir = (string)$config['device_image_thumb_directory'];
-        if (!is_dir($thumbDir)) {
+        if (!is_dir($thumbDir) && !is_link($thumbDir)) {
             @mkdir($thumbDir, 0755, true);
         }
-
+        $thumbDirRealPath = is_link($thumbDir) ? false : realpath($thumbDir);
         $thumbName = 'thumb_320_' . $storedName;
-        $thumbPath = $thumbDir . DIRECTORY_SEPARATOR . $thumbName;
-        $hasValidThumb = is_file($thumbPath) && is_readable($thumbPath) && (int)@filesize($thumbPath) > 0;
+        $thumbPath = $thumbDirRealPath !== false ? ($thumbDirRealPath . DIRECTORY_SEPARATOR . $thumbName) : '';
+        if ($thumbDirRealPath !== false && is_link($thumbPath)) {
+            error_log('[Device Image] Symlink thumbnail rejected: ' . $thumbPath);
+            http_response_code(404);
+            $operationGate->release();
+            exit;
+        }
 
-        if (!$hasValidThumb) {
+        $hasValidThumb = $thumbPath !== '' && is_file($thumbPath) && is_readable($thumbPath) && (int)@filesize($thumbPath) > 0;
+
+        if ($thumbDirRealPath !== false && !$hasValidThumb) {
+            $srcInfo = @getimagesize($fileRealPath);
+            if (!is_array($srcInfo) || !isset($srcInfo[0], $srcInfo[1])) {
+                http_response_code(500);
+                $operationGate->release();
+                exit;
+            }
+            $srcW = (int)$srcInfo[0];
+            $srcH = (int)$srcInfo[1];
+            $maxDim = max(1, (int)($config['device_image_thumb_max_dimension'] ?? 320));
+            $targetW = $srcW;
+            $targetH = $srcH;
+            if ($srcW > $maxDim || $srcH > $maxDim) {
+                if ($srcW >= $srcH) {
+                    $targetW = $maxDim;
+                    $targetH = max(1, (int)round($srcH * ($maxDim / $srcW)));
+                } else {
+                    $targetH = $maxDim;
+                    $targetW = max(1, (int)round($srcW * ($maxDim / $srcH)));
+                }
+            }
+            DeviceImageService::assertGdMemoryBudget(
+                $srcW,
+                $srcH,
+                (int)@filesize($fileRealPath),
+                $targetW,
+                $targetH,
+                false,
+                'サムネイル生成に必要なメモリが不足しています',
+                503
+            );
+
             $srcImage = $mimeType === 'image/jpeg' ? @imagecreatefromjpeg($fileRealPath) : @imagecreatefrompng($fileRealPath);
-            if ($srcImage instanceof \GdImage) {
-                $origW = imagesx($srcImage);
-                $origH = imagesy($srcImage);
-                $maxDim = (int)($config['device_image_thumb_max_dimension'] ?? 320);
+            if ($srcImage instanceof \GdImage && imagesx($srcImage) === $srcW && imagesy($srcImage) === $srcH) {
+                $origW = $srcW;
+                $origH = $srcH;
 
                 if ($origW > $maxDim || $origH > $maxDim) {
-                    if ($origW >= $origH) {
-                        $targetW = $maxDim;
-                        $targetH = max(1, (int)round($origH * ($maxDim / $origW)));
-                    } else {
-                        $targetH = $maxDim;
-                        $targetW = max(1, (int)round($origW * ($maxDim / $origH)));
-                    }
-
                     $thumbImage = imagecreatetruecolor($targetW, $targetH);
                     if ($mimeType === 'image/png') {
                         imagealphablending($thumbImage, false);
@@ -154,6 +184,11 @@ try {
                     }
                     clearstatcache(true, $tmpPath);
                     if ($written && is_file($tmpPath) && (int)@filesize($tmpPath) > 0) {
+                        $stillExistsStmt = $db->prepare('SELECT 1 FROM device_images WHERE id = :id AND stored_name = :stored_name');
+                        $stillExistsStmt->execute([':id' => $imageId, ':stored_name' => $storedName]);
+                        if ($stillExistsStmt->fetchColumn() === false) {
+                            throw new ApiException('画像が見つかりません', 404);
+                        }
                         @rename($tmpPath, $thumbPath);
                     }
                 } finally {
@@ -165,9 +200,20 @@ try {
             }
         }
 
-        clearstatcache(true, $thumbPath);
-        if (is_file($thumbPath) && is_readable($thumbPath) && (int)@filesize($thumbPath) > 0) {
-            $servePath = $thumbPath;
+        if ($thumbPath !== '' && !is_link($thumbPath)) {
+            clearstatcache(true, $thumbPath);
+            $thumbRealPath = realpath($thumbPath);
+            $thumbPrefix = rtrim((string)$thumbDirRealPath, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR;
+            if (
+                $thumbDirRealPath !== false &&
+                $thumbRealPath !== false &&
+                strncmp($thumbRealPath, $thumbPrefix, strlen($thumbPrefix)) === 0 &&
+                is_file($thumbRealPath) &&
+                is_readable($thumbRealPath) &&
+                (int)@filesize($thumbRealPath) > 0
+            ) {
+                $servePath = $thumbRealPath;
+            }
         }
     }
 

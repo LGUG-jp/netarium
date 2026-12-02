@@ -170,19 +170,25 @@ test('建物ビューからのヘッダー操作は、未保存確認とキャ�
     assert.deepEqual(logouts, [null], '送信の再開は建物ビューを閉じた後の 1 回だけ');
 });
 
-test('機器検索の候補を絞ると旧候補への参照が外れ、矢印キーで新候補を選べる', async t => {
+test('機器検索は候補を更新し、表示先の選択と閉鎖後のフォーカス復帰ができる', async t => {
     const keys = ['window', 'document', 'Element', 'HTMLElement'];
     const globals = new Map(keys.map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
     const { get } = installWorkspaceDom({
-        templates: ['templates/components/toolbar.php'],
+        templates: ['templates/components/toolbar.php', 'templates/modals/device_search.php',
+            'templates/components/canvas.php', 'templates/components/property_panel.php'],
         phpSetup: "require 'version.php'; $username = 'テスト利用者'; $userRole = 'admin'; $csrfToken = 'test-only-token';"
     });
-    const { appState, normalizeDevice } = await import('../public/js/core/state.js');
-    const { closeDeviceSearchPopup, initializeDeviceSearch } = await import('../public/js/modals/device-search-modal.js');
-    const previousDevices = appState.devices;
+    const { appState, normalizeDevice, normalizeView } = await import('../public/js/core/state.js');
+    const { closeDeviceSearchPopup, closeDeviceSearchViewSelector, initializeDeviceSearch } = await import('../public/js/modals/device-search-modal.js');
+    const { registerStaticListeners } = await import('../public/js/main.js');
+    const { onKeyDown } = await import('../public/js/canvas/selection.js');
+    const { resetResourceBaseline } = await import('../public/js/core/resource-save.js');
+    const previous = { ...appState };
     t.after(() => {
+        closeDeviceSearchViewSelector();
         closeDeviceSearchPopup();
-        appState.devices = previousDevices;
+        Object.assign(appState, previous);
+        resetResourceBaseline(appState);
         for (const [key, descriptor] of globals) {
             if (descriptor) Object.defineProperty(globalThis, key, descriptor);
             else delete globalThis[key];
@@ -192,6 +198,20 @@ test('機器検索の候補を絞ると旧候補への参照が外れ、矢印�
         normalizeDevice({ id: 1, name: 'Alpha' }),
         normalizeDevice({ id: 2, name: 'Beta' })
     ];
+    appState.views = [normalizeView({ id: 1, name: '構成図' }), normalizeView({ id: 2, name: 'ラック', view_type: 'rack' })];
+    appState.placements = [{ id: 1, device_id: 1, view_id: 1, x: 100, y: 100 }];
+    appState.rackMounts = [{ device_id: 1, view_id: 2, face: 'front', start_u: 1, height_u: 1, width_slot: 'full', depth: 'half' }];
+    appState.rackSettings = [{ view_id: 2, total_u: 2, location: '' }];
+    appState.canvas = get('canvas');
+    appState.world = get('world');
+    appState.currentSvg = get('link-layer');
+    appState.deviceLayer = get('device-layer');
+    appState.floorPlanLayer = get('floor-plan-layer');
+    appState.currentViewId = 1;
+    appState.selectedPlacementIds = new Set();
+    appState.viewState = { ...appState.viewState };
+    resetResourceBaseline(appState);
+    registerStaticListeners();
     initializeDeviceSearch();
     const input = get('device-search-input');
     input.focus();
@@ -199,15 +219,63 @@ test('機器検索の候補を絞ると旧候補への参照が外れ、矢印�
     await input.dispatch('input');
     await input.dispatch('keydown', { key: 'ArrowDown' });
     await input.dispatch('keydown', { key: 'ArrowDown' });
-    const previous = input.getAttribute('aria-activedescendant');
-    assert.equal(get(previous).dataset.deviceId, '2');
+    const priorOptionId = input.getAttribute('aria-activedescendant');
+    assert.equal(get(priorOptionId).dataset.deviceId, '2');
 
     input.value = 'al';
     await input.dispatch('input');
-    assert.equal(get(previous), null);
+    assert.equal(get(priorOptionId), null);
     assert.equal(input.getAttribute('aria-activedescendant'), null);
     assert.equal(input.getAttribute('aria-expanded'), 'true');
     assert.equal(document.activeElement, input);
     await input.dispatch('keydown', { key: 'ArrowDown' });
     assert.equal(get(input.getAttribute('aria-activedescendant')).dataset.deviceId, '1');
+
+    const overlay = get('device-search-view-overlay');
+    const result = () => get(input.getAttribute('aria-activedescendant'));
+    for (const dismiss of [
+        () => get('close-device-search-view-selector-btn').click(),
+        () => overlay.click(),
+        () => onKeyDown({ key: 'Escape', preventDefault() {}, stopImmediatePropagation() {} })
+    ]) {
+        // マウスで選んだ候補は、表示先モーダルを開く時点で非表示になる。
+        await input.dispatch('input');
+        await input.dispatch('keydown', { key: 'ArrowDown' });
+        result().focus();
+        await result().click();
+        assert.equal(overlay.hidden, false);
+        await dismiss();
+        assert.equal(overlay.hidden, true);
+        assert.equal(document.activeElement, input);
+    }
+    const frames = [];
+    window.requestAnimationFrame = callback => frames.push(callback);
+    const flushFrames = () => { for (const callback of frames.splice(0)) callback(); };
+    const chooseDestination = async label => {
+        await input.dispatch('input');
+        await input.dispatch('keydown', { key: 'Enter' });
+        flushFrames();
+        const destination = get('device-search-view-list').querySelectorAll('button')
+            .find(button => button.textContent.includes(label));
+        destination.focus();
+        await destination.click();
+        flushFrames();
+    };
+    await chooseDestination('ラック搭載図');
+    assert.equal(appState.currentViewId, 2);
+    assert.equal(overlay.hidden, true);
+    assert.ok(document.activeElement === get('rack-view').querySelector('.rack-device'), '選んだラック機器にフォーカスを残す');
+    assert.equal(input.getAttribute('aria-expanded'), 'false');
+
+    appState.isPinging = true;
+    await chooseDestination('ラック搭載図');
+    assert.equal(overlay.hidden, true);
+    assert.equal(document.activeElement, input, '表示先に移れなかったときは検索欄へ戻る');
+
+    appState.isPinging = false;
+    await chooseDestination('論理・全体構成図');
+    assert.equal(appState.currentViewId, 1);
+    assert.equal(overlay.hidden, true);
+    assert.equal(document.activeElement?.dataset.placementId, '1', '選んだ構成図の機器にフォーカスを残す');
+    assert.equal(input.getAttribute('aria-expanded'), 'false');
 });

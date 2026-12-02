@@ -925,9 +925,12 @@ export function renderLedgerTable() {
     if (!tbody) {
         return;
     }
-    if (!temporaryMaintenanceRange && !selectedLedgerValues('ledger-maintenance-expiry-filter').length) {
+    const hasExpiryFilter = Boolean(temporaryMaintenanceRange) || selectedLedgerValues('ledger-maintenance-expiry-filter').length > 0;
+    if (!hasExpiryFilter) {
         clearTemporaryLedgerPreset();
     }
+    const expiryNote = document.getElementById('ledger-maintenance-expiry-note');
+    if (expiryNote) expiryNote.hidden = !hasExpiryFilter && !LEDGER_PRESETS[getActiveLedgerPreset()].includes('maintenance_expiry');
 
     const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
     let focusedFieldInfo = null;

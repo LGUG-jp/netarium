@@ -9,13 +9,29 @@ use Netarium\Core\ResourceId;
 
 final class DeviceIpAddressRepository
 {
+    public const MAX_PER_DEVICE = 100;
+
     public function __construct(private PDO $db) {}
 
-    /** @param array<int, array{label: string}> $owned Existing addresses of the target device, keyed by ID. */
-    public static function normalize(array $rows, string $managementIp = '', string $prefix = '', array $owned = []): array
-    {
+    /** @param array<int, array{label: string}> $owned All existing addresses of the target device, keyed by ID. */
+    public static function normalize(
+        array $rows,
+        string $managementIp = '',
+        string $prefix = '',
+        array $owned = [],
+        int $maxCount = self::MAX_PER_DEVICE
+    ): array {
         if (!array_is_list($rows)) {
             throw new ApiException($prefix . '追加IPは配列で指定してください', 400);
+        }
+        // A restored device or one subject to a lowered limit may keep or reduce its count.
+        $limit = max(1, $maxCount);
+        $currentCount = count($owned);
+        if (count($rows) > max($limit, $currentCount)) {
+            $message = $currentCount > $limit
+                ? "追加IPは設定上限の{$limit}件を超えています。現在の{$currentCount}件より増やせません"
+                : "1機器に登録できる追加IPは最大{$limit}件です";
+            throw new ApiException($prefix . $message, 400);
         }
         $managementIp = trim($managementIp);
         if ($managementIp !== '' && !filter_var($managementIp, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
@@ -89,11 +105,12 @@ final class DeviceIpAddressRepository
 
 
     // Caller owns the write transaction and revision claim. Missing rows preserve old clients' data.
-    public function saveForDevice(int $deviceId, ?array $rows, string $managementIp): void
+    public function saveForDevice(int $deviceId, ?array $rows, string $managementIp, ?int $maxCount = null): void
     {
+        $limit = max(1, $maxCount ?? self::MAX_PER_DEVICE);
         $existing = $this->getByDeviceIds([$deviceId])[$deviceId] ?? [];
         $owned = array_column($existing, null, 'id');
-        $rows = self::normalize($rows ?? $existing, $managementIp, "機器ID {$deviceId}: ", $owned);
+        $rows = self::normalize($rows ?? $existing, $managementIp, "機器ID {$deviceId}: ", $owned, $limit);
         foreach ($rows as $row) {
             if ($row['id'] !== null && !isset($owned[$row['id']])) {
                 throw new ApiException('追加IPのIDは保存対象機器に所属していません', 400);

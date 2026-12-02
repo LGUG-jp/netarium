@@ -627,6 +627,9 @@ test('フロア間接続の描画・選択・ドラフト中の同期と個票�
     for (const id of ['toast', 'status-toast-message']) {
         assert.equal(isInert(dom.get(id)), false, `${id} は通知の読み上げ・表示のため隔離しない`);
     }
+    const statusBarContent = document.querySelector('.status-bar-content');
+    assert.equal(isInert(statusBarContent), false);
+    assert.equal(statusBarContent.getAttribute('tabindex'), '-1', '通知領域の祖先にあるフォーカス可能コンテナをTab順から外す');
     assert.equal(isInert(dom.get('status-save-state')), true);
     assert.equal(isInert(dom.get('canvas-view-controls')), true);
     const panel = () => document.querySelector('.building-view');
@@ -804,6 +807,7 @@ test('フロア間接続の描画・選択・ドラフト中の同期と個票�
     assert.deepEqual(navigations, [52], '図面画像が未登録でも代表物理配置ビューを開く');
     assert.equal(getOpenBuildingId(), null);
     assert.equal(footerZoom.hidden, false);
+    assert.equal(statusBarContent.getAttribute('tabindex'), '0', '建物ビューを閉じたらstatus-bar-contentのtabindexを戻す');
 
     await openBuildingView(1);
     assert.equal(footerZoom.hidden, true);
@@ -1274,7 +1278,7 @@ test('パン中に基準階が別棟へ移ると古い図への接続を消し�
 });
 
 test('建物ビューをShift・右ボタン・タッチ用の移動モードでパンし、取消時は投影を戻す', async t => {
-    const { appState, openBuildingView, hasBuildingViewDraft, requests, panel, stage, svgFloor, floorButton, addAnnex, settle } =
+    const { appState, eventBus, openBuildingView, hasBuildingViewDraft, requests, panel, stage, svgFloor, floorButton, button, compare, setSelect, addAnnex, settle } =
         await installComparisonFixture(t);
     assert.equal(await openBuildingView(1), true);
     const savedFloors = structuredClone(appState.floors);
@@ -1308,6 +1312,7 @@ test('建物ビューをShift・右ボタン・タッチ用の移動モードで
 
     const camera = stage().querySelector('.building-view-camera');
     const mode = camera.querySelector('button[aria-label="ドラッグで移動"]');
+    assert.equal(mode.title, 'ドラッグで移動（位置合わせ中の選択階は除く。矢印キーでも移動）');
     const right = camera.querySelector('button[aria-label="右へ移動"]');
     assert.equal(visible(right), false);
     assert.equal(mode.getAttribute('aria-pressed'), 'false');
@@ -1350,6 +1355,19 @@ test('建物ビューをShift・右ボタン・タッチ用の移動モードで
     for (const label of stage().querySelectorAll('.building-name-label')) {
         assert.ok(Number(label.getAttribute('y')) < 0, '上方向へパンして建物が画面外へ出たときはラベルも追従する');
     }
+    // フロア0件の建物を比較対象にしても、狭い縦幅での見切れ防止と上パン追従の両方を満たす。
+    await button('比較を解除').click();
+    appState.buildings = [...appState.buildings, { id: 99, name: '空棟', building_view_enabled: 1 }];
+    eventBus.emit('resources:reloaded');
+    await setSelect(compare(), 99);
+    await button('建物を追加').click();
+    await settle();
+    const emptyLabel = () => stage().querySelectorAll('.building-name-label').find(node => node.textContent === '空棟');
+    assert.ok(Number(emptyLabel().getAttribute('y')) >= 16, 'フロア0件の建物でも狭い縦幅でラベルが見切れない');
+    await stage().dispatch('pointerdown', { pointerId: 39, button: 0, isPrimary: true, clientX: 100, clientY: 300 });
+    await stage().dispatch('pointermove', { pointerId: 39, clientX: 100, clientY: 50 });
+    await stage().dispatch('pointerup', { pointerId: 39, clientX: 100, clientY: 50 });
+    assert.ok(Number(emptyLabel().getAttribute('y')) < 0, 'フロア0件の建物でも上方向へパンするとラベルが画面外へ追従する');
     await mode.click();
     assert.equal(panel().classList.contains('panning'), false);
     assert.equal(mode.getAttribute('aria-pressed'), 'false');

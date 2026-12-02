@@ -90,12 +90,19 @@ class DeviceFields
      */
     public static function normalizeAndValidate(array $device, string $prefix = ''): array
     {
-        $scheme = trim((string)($device['management_scheme'] ?? ''));
+        $rawScheme = $device['management_scheme'] ?? '';
+        if (is_array($rawScheme) || is_object($rawScheme)) {
+            throw new ApiException("{$prefix}管理接続方式が不正です", 400);
+        }
+        $scheme = trim((string)$rawScheme);
         if (!in_array($scheme, self::ALLOWED_SCHEMES, true)) {
             throw new ApiException("{$prefix}管理接続方式が不正です: {$scheme}", 400);
         }
 
         $rawPort = $device['management_port'] ?? null;
+        if (is_array($rawPort) || is_object($rawPort) || is_bool($rawPort)) {
+            throw new ApiException("{$prefix}管理接続ポートは1〜65535の整数で入力してください", 400);
+        }
         $port = null;
         if ($rawPort !== null && trim((string)$rawPort) !== '') {
             $portStr = trim((string)$rawPort);
@@ -112,12 +119,20 @@ class DeviceFields
             $port = $portNum;
         }
 
-        $installDate = trim((string)($device['install_date'] ?? ''));
+        $rawInstallDate = $device['install_date'] ?? '';
+        if (is_array($rawInstallDate) || is_object($rawInstallDate)) {
+            throw new ApiException("{$prefix}導入年月は実在する年月(YYYY-MM)または年月日(YYYY-MM-DD)で入力してください", 400);
+        }
+        $installDate = trim((string)$rawInstallDate);
         if ($installDate !== '' && !self::isValidDateString($installDate)) {
             throw new ApiException("{$prefix}導入年月は実在する年月(YYYY-MM)または年月日(YYYY-MM-DD)で入力してください", 400);
         }
 
-        $maintenanceExpiry = trim((string)($device['maintenance_expiry'] ?? ''));
+        $rawExpiry = $device['maintenance_expiry'] ?? '';
+        if (is_array($rawExpiry) || is_object($rawExpiry)) {
+            throw new ApiException("{$prefix}保守期限は実在する年月(YYYY-MM)または年月日(YYYY-MM-DD)で入力してください", 400);
+        }
+        $maintenanceExpiry = trim((string)$rawExpiry);
         if ($maintenanceExpiry !== '' && !self::isValidDateString($maintenanceExpiry)) {
             throw new ApiException("{$prefix}保守期限は実在する年月(YYYY-MM)または年月日(YYYY-MM-DD)で入力してください", 400);
         }

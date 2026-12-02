@@ -262,6 +262,7 @@ function renderUserList(users) {
         const active = document.createElement('input');
         active.type = 'checkbox';
         active.className = 'account-user-active';
+        active.setAttribute('aria-label', `${user.username || ''}の有効状態`);
         active.checked = user.is_active === true;
         active.dataset.baseline = String(active.checked);
         if (draft?.active !== null && draft?.active !== undefined) active.checked = draft.active;
@@ -275,30 +276,54 @@ function renderUserList(users) {
 
         const actions = document.createElement('td');
         actions.className = 'account-user-actions';
-        actions.innerHTML = `
-            <div class="account-user-action-row">
-                <button type="button" class="btn btn-sm btn-primary" data-account-action="update">適用</button>
-                <input
-                    type="password"
-                    class="account-reset-password"
-                    id="account-reset-password-${user.id}"
-                    data-auth-kind="password"
-                    data-auth-create="true"
-                    aria-label="再設定パスワード"
-                    placeholder="再設定パスワード"
-                    autocomplete="new-password"
-                >
-                <button type="button" class="btn btn-sm btn-secondary" data-account-action="reset">再設定</button>
-                <button type="button" class="btn btn-sm btn-danger btn-secondary" data-account-action="delete">削除</button>
-            </div>
-            <span id="account-reset-password-${user.id}-error" class="account-field-error" hidden aria-live="polite"></span>
-        `;
-        if (draft) actions.querySelector('.account-reset-password').value = draft.password;
-        actions.querySelector('.account-reset-password').setAttribute('aria-label', `${user.username || ''}の再設定パスワード`);
-        actions.querySelector('[data-account-action="delete"]').setAttribute('aria-label', `${user.username || ''}を削除`);
+        const userId = String(user.id ?? '');
+        const actionRow = document.createElement('div');
+        actionRow.className = 'account-user-action-row';
+
+        const updateBtn = document.createElement('button');
+        updateBtn.type = 'button';
+        updateBtn.className = 'btn btn-sm btn-primary';
+        updateBtn.setAttribute('data-account-action', 'update');
+        updateBtn.setAttribute('aria-label', `${user.username || ''}の変更を適用`);
+        updateBtn.textContent = '適用';
+
+        const resetInput = document.createElement('input');
+        resetInput.type = 'password';
+        resetInput.className = 'account-reset-password';
+        resetInput.id = `account-reset-password-${userId}`;
+        resetInput.setAttribute('data-auth-kind', 'password');
+        resetInput.setAttribute('data-auth-create', 'true');
+        resetInput.setAttribute('aria-label', `${user.username || ''}の再設定パスワード`);
+        resetInput.placeholder = '再設定パスワード';
+        resetInput.autocomplete = 'new-password';
+        if (draft) resetInput.value = draft.password;
+
+        const resetBtn = document.createElement('button');
+        resetBtn.type = 'button';
+        resetBtn.className = 'btn btn-sm btn-secondary';
+        resetBtn.setAttribute('data-account-action', 'reset');
+        resetBtn.setAttribute('aria-label', `${user.username || ''}のパスワードを再設定`);
+        resetBtn.textContent = '再設定';
+
+        const deleteBtn = document.createElement('button');
+        deleteBtn.type = 'button';
+        deleteBtn.className = 'btn btn-sm btn-danger btn-secondary';
+        deleteBtn.setAttribute('data-account-action', 'delete');
+        deleteBtn.setAttribute('aria-label', `${user.username || ''}を削除`);
+        deleteBtn.textContent = '削除';
+
+        actionRow.append(updateBtn, resetInput, resetBtn, deleteBtn);
+
+        const resetError = document.createElement('span');
+        resetError.id = `account-reset-password-${userId}-error`;
+        resetError.className = 'account-field-error';
+        resetError.hidden = true;
+        resetError.setAttribute('aria-live', 'polite');
+
+        actions.append(actionRow, resetError);
         row.append(actions);
         body.append(row);
-        validatePasswordInput(actions.querySelector('.account-reset-password'));
+        validatePasswordInput(resetInput);
         if (accountBusy) row.querySelectorAll('input, select, button').forEach(control => {
             control.dataset.accountWasDisabled = String(control.disabled);
             control.disabled = true;

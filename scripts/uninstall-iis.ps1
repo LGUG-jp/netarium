@@ -1,13 +1,14 @@
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
     [ValidateNotNullOrEmpty()][string]$InstallRoot,
-    [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9_. -]*$')][string]$SiteName,
-    [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9_. -]*$')][string]$ApplicationPoolName,
+    [ValidatePattern('\A(?!\.{1,2}\z)[A-Za-z0-9._ -]+\z')][string]$SiteName,
+    [ValidatePattern('\A(?!\.{1,2}\z)[A-Za-z0-9._ -]+\z')][string]$ApplicationPoolName,
     [string]$PhpCgiPath,
     [string]$RollbackRoot,
     [switch]$RemoveData,
     [switch]$Force,
-    [switch]$NonInteractive
+    [switch]$NonInteractive,
+    [switch]$PlanOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -114,7 +115,10 @@ function Invoke-NetariumUninstall {
         [string]$Cgi,
         [switch]$DeleteData,
         [switch]$Unattended,
-        [switch]$SkipPrompt
+        [switch]$SkipPrompt,
+        [string]$DiscoveredId,
+        [string[]]$Explicit,
+        [string]$ConfirmedTarget
     )
 
     Assert-Administrator
@@ -136,11 +140,15 @@ function Invoke-NetariumUninstall {
     if ($Cgi) { $Cgi = ConvertTo-NetariumAbsolutePath -Path $Cgi }
     $public = Join-Path $root 'public'
     $config = Join-Path $root 'config/app.php'
-    $site = Get-Website -Name $Name -ErrorAction SilentlyContinue
     $sites = @(Get-Website -ErrorAction Stop)
+    $site = $sites | Where-Object { $_.Name -ieq $Name } | Select-Object -First 1
     $poolExists = Test-Path -LiteralPath "IIS:\AppPools\$Pool"
     $locations = @(Get-WebConfigurationLocation -Name $Name -PSPath 'MACHINE/WEBROOT/APPHOST' -ErrorAction Stop)
     $rootExists = Test-Path -LiteralPath $root -PathType Container
+    $siteId = if ($site) { [string]$site.Id } else { '' }
+    if ($DiscoveredId -and $siteId -ne $DiscoveredId) {
+        throw 'The IIS site changed after discovery; rerun the uninstall.'
+    }
     if ($rootExists -and -not (Test-Path -LiteralPath $config -PathType Leaf) -and
         -not $site -and -not $poolExists -and $locations.Count -eq 0 -and
         -not (Test-Path -LiteralPath $rollback)) {
@@ -206,10 +214,19 @@ function Invoke-NetariumUninstall {
 
     foreach ($other in $sites) {
         if ([string]$other.Name -ieq $Name) { continue }
+        $applications = @(Get-NetariumSiteApplications -Name ([string]$other.Name))
+        $paths = @($other.PhysicalPath) + @(Get-NetariumIisChildPhysicalPaths $other.Name $applications)
+        foreach ($path in $paths) {
+            $otherPublic = [Environment]::ExpandEnvironmentVariables([string]$path)
+            if ($otherPublic -match '\A(?:[A-Za-z]:[\\/]|\\\\)' -and
+                ((Test-NetariumPathOverlap $root $otherPublic) -or ($DeleteData -and (Test-NetariumPathOverlap $rollback $otherPublic)))) {
+                throw "Another IIS site overlaps the removal target: $($other.Name)"
+            }
+        }
         if (($poolExists -or $DeleteData) -and [string]$other.ApplicationPool -ieq $Pool) {
             throw "Another IIS site uses application pool '$Pool': $($other.Name)"
         }
-        foreach ($app in @(Get-NetariumSiteApplications -Name ([string]$other.Name))) {
+        foreach ($app in $applications) {
             if (($poolExists -or $DeleteData) -and [string]$app.ApplicationPool -ieq $Pool) {
                 throw "Another IIS application uses application pool '$Pool': $($other.Name)"
             }
@@ -267,20 +284,57 @@ function Invoke-NetariumUninstall {
             Assert-NetariumRemovalTree -Path $target
         }
     }
-    Write-Host "Site: $Name; pool: $Pool; program: $root"
-    Write-Host "Data: $(Join-Path $root 'data'); config: $config; rollback: $rollback"
-    if ($DeleteData) {
-        Write-Host 'RemoveData requested: data (DB, uploads, backups, logs), config, rollback snapshots, and the dedicated virtual application pool profile will be removed.'
-        if ($profile) { Write-Host "Application pool profile: $($profile.LocalPath); SID: $($profile.SID)" }
-        if (-not $WhatIfPreference) {
-            if ($Unattended -and -not $SkipPrompt) { throw 'NonInteractive -RemoveData requires -Force.' }
-            if (-not $Unattended) {
-                $answer = Read-Host -Prompt "Type REMOVE to delete all Netarium data at $root"
-                if ($answer -cne 'REMOVE') { throw 'Data removal was not confirmed.' }
+    $siteState = if ($site) { (Get-WebSiteState -Name $Name -ErrorAction Stop).Value }
+    $poolState = if ($poolExists -and -not $unverifiedPool) { (Get-WebAppPoolState -Name $Pool -ErrorAction Stop).Value }
+    $bindings = @(if ($site -and $site.PSObject.Properties['Bindings']) {
+        $site.Bindings.Collection | ForEach-Object { '{0}/{1}' -f $_.protocol, $_.bindingInformation } | Sort-Object
+    })
+    $plan = ConvertTo-Json -Compress -InputObject @($siteId, $bindings, $poolExists, $siteState, $poolState,
+        $locations.Count, $candidateCgi, $removeCgi, $(if ($profile) { $profile.SID }),
+        @($targets | Where-Object { Test-Path -LiteralPath $_ }))
+    if ($ConfirmedTarget) {
+        if ($ConfirmedTarget -cne $plan) { throw 'The uninstall target or removal scope changed after confirmation; rerun the uninstall.' }
+    } else {
+        Write-NetariumOperationTarget 'Uninstall' $Name $Pool $root
+        Write-Host "Data: $(Join-Path $root 'data'); config: $config; rollback: $rollback"
+        Write-NetariumParameterSources -Explicit $Explicit -Fields ([ordered]@{
+            InstallRoot = 'detected'; SiteName = 'detected'; ApplicationPoolName = 'detected'; RollbackRoot = 'default'
+            PhpCgiPath = $(if ($candidateCgi) { 'detected' }); RemoveData = 'default'
+        })
+        Write-NetariumIisStopScope $siteState $poolState
+        if ($site) { Write-Host 'Remove: IIS site and its bindings.' }
+        if ($poolExists -and -not $unverifiedPool) { Write-Host 'Remove: dedicated application pool.' }
+        if ($locations.Count) { Write-Host 'Remove: site-specific IIS location configuration.' }
+        if ($removeCgi) { Write-Host "Remove: unshared FastCGI registration for $candidateCgi." }
+        elseif ($candidateCgi) { Write-Host "Keep: shared or ambiguous FastCGI registration for $candidateCgi." }
+        foreach ($target in $targets) {
+            if (Test-Path -LiteralPath $target) { Write-Host "Remove: $target" }
+        }
+        Write-Host 'Keep: external backup ZIPs, certificates and the PHP installation.'
+        if ($DeleteData) {
+            Write-Host 'RemoveData requested: data (DB, uploads, backups, logs), config, rollback snapshots, and the dedicated virtual application pool profile will be removed.'
+            if ($profile) { Write-Host "Application pool profile: $($profile.LocalPath); SID: $($profile.SID)" }
+            if (-not $WhatIfPreference) {
+                if ($Unattended -and -not $SkipPrompt) { throw 'NonInteractive -RemoveData requires -Force.' }
+                if (-not $Unattended) {
+                    $answer = Read-NetariumPrompt "Type REMOVE to delete all Netarium data at $root"
+                    if ($answer -cne 'REMOVE') { throw 'Data removal was not confirmed.' }
+                }
+            }
+        } else {
+            Write-Host 'Data, config/app.php and rollback snapshots will be retained.'
+            if ($DiscoveredId -and -not ($Unattended -or $SkipPrompt -or $WhatIfPreference) -and
+                (Read-NetariumPrompt 'Proceed with uninstall and retain data? [y/N]') -ine 'y') {
+                Write-NetariumOperationResult 'Uninstall' 'cancelled'
+                return
             }
         }
-    } else {
-        Write-Host 'Data, config/app.php and rollback snapshots will be retained.'
+        if (-not $WhatIfPreference) {
+            $lock = Enter-NetariumMaintenanceLock $root
+            try { Invoke-NetariumUninstall @PSBoundParameters -ConfirmedTarget $plan }
+            finally { $lock.Stream.Dispose() }
+            return
+        }
     }
 
     if ($site -and $PSCmdlet.ShouldProcess($Name, 'Stop IIS site')) {
@@ -332,23 +386,44 @@ function Invoke-NetariumUninstall {
         }
     }
     if ($unverifiedPool) {
-        Write-Warning "Netarium uninstall finished with application pool '$Pool' retained; verify ownership and remove it manually if appropriate."
-    } else {
-        Write-Host 'Netarium uninstall completed (or planned with WhatIf).'
+        Write-Warning "Application pool '$Pool' was retained; verify ownership before removing it manually."
     }
+    $status = if ($WhatIfPreference) { 'previewed' } else { 'completed' }
+    Write-NetariumOperationResult 'Uninstall' $status
 }
 
-if (-not $PSBoundParameters.ContainsKey('InstallRoot') -or [string]::IsNullOrWhiteSpace($InstallRoot)) {
-    $InstallRoot = Read-NetariumDeploymentParameter -Name InstallRoot -Description InstallRoot -Default $script:NetariumIisDefaults.InstallRoot -CompactPrompt -NonInteractive:$NonInteractive
-}
-if (-not $PSBoundParameters.ContainsKey('SiteName') -or [string]::IsNullOrWhiteSpace($SiteName)) {
-    $SiteName = Read-NetariumDeploymentParameter -Name SiteName -Description SiteName -Default $script:NetariumIisDefaults.SiteName -CompactPrompt -NonInteractive:$NonInteractive
-}
-if (-not $PSBoundParameters.ContainsKey('ApplicationPoolName') -or [string]::IsNullOrWhiteSpace($ApplicationPoolName)) {
-    $ApplicationPoolName = Read-NetariumDeploymentParameter -Name ApplicationPoolName -Description ApplicationPoolName -Default $SiteName -CompactPrompt -NonInteractive:$NonInteractive
+$selected = $null
+if (-not ($InstallRoot -and $SiteName -and $ApplicationPoolName)) {
+    Assert-Administrator
+    Assert-WebAdministration
+    foreach ($serviceName in @('WAS', 'W3SVC')) {
+        $service = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
+        if (-not $service -or $service.Status -ne 'Running') { throw "Start IIS service '$serviceName' before continuing." }
+    }
+    . (Join-Path $PSScriptRoot 'deployment-context.ps1')
+    $selected = Select-NetariumDeploymentSite -Sites @(Get-Website -ErrorAction Stop) -SiteName $SiteName `
+        -InstallRoot $InstallRoot -NonInteractive:$NonInteractive
+    if (-not $selected) { Write-NetariumOperationResult 'Uninstall' 'cancelled'; return }
+    if ($ApplicationPoolName -and $ApplicationPoolName -ine $selected.Site.ApplicationPool) {
+        throw '-ApplicationPoolName does not match the root IIS site assignment.'
+    }
+    $InstallRoot = $selected.InstallRoot
+    $SiteName = [string]$selected.Site.Name
+    $siteId = [string]$selected.Site.Id
+    $ApplicationPoolName = [string]$selected.Site.ApplicationPool
+    if ($SiteName -notmatch '\A(?!\.{1,2}\z)[A-Za-z0-9._ -]+\z' -or $ApplicationPoolName -notmatch '\A(?!\.{1,2}\z)[A-Za-z0-9._ -]+\z') {
+        throw 'Unsupported IIS site or application pool name.'
+    }
 }
 
 if (-not $RollbackRoot) {
     $RollbackRoot = (ConvertTo-NetariumAbsolutePath -Path $InstallRoot) + '-rollback'
 }
-Invoke-NetariumUninstall -Root $InstallRoot -Rollback $RollbackRoot -Name $SiteName -Pool $ApplicationPoolName -Cgi $PhpCgiPath -DeleteData:$RemoveData -Unattended:$NonInteractive -SkipPrompt:$Force
+try {
+    Invoke-NetariumUninstall -Root $InstallRoot -Rollback $RollbackRoot -Name $SiteName -Pool $ApplicationPoolName `
+        -Cgi $PhpCgiPath -DeleteData:$RemoveData -Unattended:$NonInteractive -SkipPrompt:$Force `
+        -DiscoveredId $(if ($selected) { $siteId }) -Explicit @($PSBoundParameters.Keys) -WhatIf:($PlanOnly -or $WhatIfPreference)
+} catch {
+    Write-NetariumOperationResult 'Uninstall' 'failed'
+    throw
+}

@@ -262,6 +262,18 @@ test('ヘッダーとキー操作は、表示中ビュー・保存状態・編�
     assert.equal(document.activeElement, menuUndo);
     await keydown('Escape');
     setNarrow(false);
+    const help = add('section', 'placement-history-test-help');
+    help.className = 'help-popover';
+    const helpBody = add('div', 'placement-history-test-help-body', help);
+    const previousFocus = document.activeElement;
+    helpBody.focus();
+    for (const [key, shiftKey] of [['z', false], ['y', false], ['z', true]]) {
+        assert.equal(await shortcut(key, { shiftKey }), false);
+        assert.equal(x(), 10, 'ヘルプ内のキー操作では配置を変更しない');
+    }
+    assert.equal(requestBodies.length, 1);
+    help.remove();
+    previousFocus.focus();
     assert.equal(await shortcut('y'), true);
     await flushSaveQueue({ silent: true });
     assert.equal(x(), 20);

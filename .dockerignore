@@ -18,6 +18,16 @@ coverage
 reports
 *.sqlite
 *.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.sql
 *.db
 *.db-*
+*.bak
+*.log
 *.zip
+*.tar
+*.gz
+*.pem
+*.key
+*.pfx

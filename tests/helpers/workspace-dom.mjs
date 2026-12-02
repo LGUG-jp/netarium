@@ -4,7 +4,8 @@ import { execFileSync } from 'node:child_process';
 export class WorkspaceElement {
     constructor(tagName = 'div', id = '') {
         this.tagName = tagName.toUpperCase(); this.id = id;
-        this.children = []; this.parentElement = null; this.dataset = {}; this.style = {};
+        this.children = []; this.parentElement = null; this.dataset = {};
+        this.style = { setProperty(name, value) { this[name] = value; } };
         this.attributes = new Map(); this.listeners = new Map(); this.classes = new Set();
         this.value = ''; this.checked = false; this.disabled = false; this.hidden = false;
         this.tabIndex = -1; this.scrollTop = 0; this._text = '';
@@ -62,6 +63,7 @@ export class WorkspaceElement {
         value = String(value); this.attributes.set(name, value);
         if (name === 'id') this.id = value;
         if (name === 'class') this.className = value;
+        if (name === 'tabindex') this.tabIndex = Number(value);
         if (['type', 'name', 'value'].includes(name)) this[name] = value;
         if (['hidden', 'checked', 'disabled', 'selected', 'multiple'].includes(name)) this[name] = true;
         if (name.startsWith('data-')) this.dataset[name.slice(5).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase())] = value;
@@ -172,7 +174,7 @@ export class WorkspaceElement {
         this.selectionStart = Number(start);
         this.selectionEnd = Number(end);
     }
-    getBoundingClientRect() { return { left: 0, top: 0, width: 1200, height: 800 }; }
+    getBoundingClientRect() { return { left: 0, top: 0, width: 1200, height: 800, right: 1200, bottom: 800 }; }
     addEventListener(type, callback) {
         if (!this.listeners.has(type)) this.listeners.set(type, new Set());
         this.listeners.get(type).add(callback);
@@ -195,6 +197,7 @@ export function installWorkspaceDom({ templates = [], phpSetup = '' } = {}) {
     globalThis.Element = globalThis.HTMLElement = WorkspaceElement;
     globalThis.document = {
         body, activeElement: body,
+        documentElement: { get clientWidth() { return window.innerWidth; }, get clientHeight() { return window.innerHeight; } },
         getElementById: id => body.querySelector(`#${id}`),
         querySelector: selector => body.querySelector(selector),
         querySelectorAll: selector => body.querySelectorAll(selector),
@@ -211,6 +214,7 @@ export function installWorkspaceDom({ templates = [], phpSetup = '' } = {}) {
     globalThis.window = {
         APP_CONFIG: { user: { isAdmin: true }, csrfToken: 'test-only-token' }, innerWidth: 1200, innerHeight: 900,
         addEventListener() {},
+        removeEventListener() {},
         requestAnimationFrame: callback => callback(), getComputedStyle: () => ({ display: 'block', visibility: 'visible' }),
         clearTimeout, setTimeout(callback, delay) { const timer = setTimeout(callback, delay); timer.unref(); return timer; }
     };

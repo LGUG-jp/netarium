@@ -68,6 +68,12 @@ try {
     $changedDb.Db.Hash = 'different'
     Assert-Case 'database mutation rejected' $base $changedDb 1 'Db restored/unchanged'
 
+    Assert-Case 'menu preview leaves target unchanged' $base $same 0 'Iis restored/unchanged' 'MenuPreview'
+    Assert-Case 'backup does not change the live DB' $base $changedDb 1 'Db restored/unchanged' 'Backup'
+    Assert-Case 'failed restore must roll back the DB' $base $changedDb 1 'Db restored/unchanged' 'RestoreRollback'
+    Assert-Case 'successful restore may replace the live DB' $base $changedDb 0 'Config restored/unchanged' 'Restore'
+    Assert-Case 'restore cannot change unmanaged files' $base $tampered 1 'Unmanaged restored/unchanged' 'Restore'
+
     $safetyReport = Join-Path $sandbox 'safety.json'
     & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $runner -Scenario Fresh -SiteName 'Netarium-Lifecycle-Test' -ApplicationPoolName 'Netarium-Lifecycle-Test' -InstallRoot (Join-Path $sandbox 'app') -PhpCgiPath (Join-Path (Split-Path -Parent $php) 'php-cgi.exe') -VerificationUrl 'http://localhost/' -ReportPath $safetyReport | Out-Null
     if ($LASTEXITCODE -eq 0 -or -not (Test-Path -LiteralPath $safetyReport)) { throw 'Destructive scenario lacked approval but was not rejected and reported.' }

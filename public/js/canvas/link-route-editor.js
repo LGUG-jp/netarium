@@ -17,7 +17,7 @@ import { resolveTopologyLinkRoutes } from './link-route-resolver.js';
 import { manualRouteFromPolyline, moveManualRouteSegment, addManualRouteDogleg, removeManualRouteBends } from './manual-link-route-edit.js';
 import { suppressCanvasClickOnce } from './interaction-state.js';
 import { screenToWorld } from './pan-zoom.js';
-import { registerModalOpen, registerModalClose } from '../core/modal-focus.js';
+import { closeHelpPopover, toggleHelpPopover } from '../ui/help-popover.js';
 
 let session = null;
 const initializedDocuments = new WeakSet();
@@ -106,6 +106,7 @@ function cancelPreview() {
 }
 export function finishLinkRouteEdit(reason = 'finish') {
     if (!session) return;
+    closeHelpPopover({ triggerId: 'lp-route-help-btn' });
     const { svg, drag } = session;
     session = null;
     if (drag?.svg.hasPointerCapture?.(drag.pointerId)) drag.svg.releasePointerCapture(drag.pointerId);
@@ -249,32 +250,18 @@ function pointerEnd(event, cancelled) {
         try { commit(points); } catch (error) { report(error); }
     }
 }
-function openLinkRouteHelp() {
-    const overlay = el('link-route-help-overlay');
-    if (!overlay || !overlay.hidden) return;
-    cancelPreview();
-    overlay.hidden = false;
-    registerModalOpen('link_route_help', overlay, el('link-route-help-close-btn'), { onClose: closeLinkRouteHelp });
-}
-export function closeLinkRouteHelp() {
-    const overlay = el('link-route-help-overlay');
-    if (!overlay || overlay.hidden) return;
-    overlay.hidden = true;
-    registerModalClose('link_route_help');
-}
 export function initLinkRouteEditor() {
     initCanvasContextToolbar();
     for (const [id, action] of [
         ['lp-route-edit-btn', startLinkRouteEdit], ['link-route-add-btn', () => transform(addManualRouteDogleg)],
         ['link-route-remove-btn', () => transform(removeManualRouteBends)], ['lp-route-auto-btn', returnToAuto],
         ['link-route-finish-btn', () => finishLinkRouteEdit()],
-        ['lp-route-help-btn', openLinkRouteHelp],
-        ['link-route-help-close-btn', closeLinkRouteHelp]
+        ['lp-route-help-btn', event => toggleHelpPopover(event.currentTarget, cancelPreview)]
     ]) {
         const button = el(id);
         if (button && !initializedButtons.has(button)) {
             initializedButtons.add(button);
-            button.addEventListener('click', event => { event.stopPropagation(); action(); });
+            button.addEventListener('click', event => { event.stopPropagation(); action(event); });
         }
     }
     if (!initializedDocuments.has(document)) {

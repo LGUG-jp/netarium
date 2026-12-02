@@ -315,7 +315,7 @@ try {
         [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['file', $root . '/stderr-current', 'a']], $currentPipes, null, $environment);
     check(is_resource($currentProcess), 'Cannot launch current helper');
     $currentWorker = [$currentProcess, $currentPipes]; $workers[] = $currentWorker;
-    foreach (['tamper', 'missing', 'extra', 'slip', 'schema', 'app',
+    foreach (['tamper', 'missing', 'extra', 'slip', 'unsafe-image-ext', 'schema', 'app',
         'unknown-manifest-key', 'unknown-file-key', 'corrupt', 'limit', 'count', 'integrity', 'empty-digest'] as $case) {
         $bad = $root . '/' . $case . '.zip'; copy($archive, $bad);
         $zip = new ZipArchive(); check($zip->open($bad) === true, 'Cannot mutate test ZIP');
@@ -324,6 +324,12 @@ try {
         if ($case === 'extra') { $zip->addFromString('device_images/extra.png', 'x'); }
         if ($case === 'slip') { $zip->addFromString('../outside', 'x'); }
         $m = $manifest;
+        if ($case === 'unsafe-image-ext') {
+            $zip->addFromString('device_images/payload.php', '<?php');
+            $m['files']['device_images/payload.php'] = ['bytes' => 5, 'sha256' => hash('sha256', '<?php')];
+            $m['file_count']++;
+            $m['total_bytes'] += 5;
+        }
         if ($case === 'schema') { $m['schema_version']++; }
         if ($case === 'app') { $m['application_version'] = '0.invalid'; }
         if ($case === 'unknown-manifest-key') { $m['unexpected_field'] = 'x'; }
@@ -1661,6 +1667,58 @@ try {
         rpc($currentWorker, ['command' => 'extract', 'archive' => $badZip, 'root' => $destination, 'max_bytes' => 10000000, 'max_files' => 100], false);
         check(scandir($destination) === ['.', '..'], 'Preflight rejection wrote payload: ' . $case);
     }
+    // F-36: sequence / max ID overflow, missing required sequence row, and missing snapshot DB must fail closed
+    foreach (['devices', 'placements'] as $seqKey) {
+        $seqStage = $root . '/seq-overflow-' . $seqKey . '-stage';
+        copyTree($currentStage, $seqStage);
+        $seqDb = new PDO('sqlite:' . $seqStage . '/db/data.sqlite', null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+        $seqDb->exec('UPDATE resource_sequences SET value = ' . \Netarium\Core\ResourceId::MAX . ' WHERE name = ' . $seqDb->quote($seqKey));
+        $seqDb = null;
+        $seqArchive = $root . '/seq-overflow-' . $seqKey . '.zip';
+        fwrite($currentWorker[1][0], json_encode(['command' => 'pack', 'root' => $seqStage, 'destination' => $seqArchive], JSON_THROW_ON_ERROR) . "\n");
+        fflush($currentWorker[1][0]);
+        $seqLine = fgets($currentWorker[1][1]);
+        check(is_string($seqLine), 'Worker stopped on sequence overflow pack: ' . $seqKey);
+        $seqResponse = json_decode($seqLine, true, 512, JSON_THROW_ON_ERROR);
+        check(($seqResponse['ok'] ?? null) === false && str_contains((string)($seqResponse['error'] ?? ''), 'sequence'), 'Full helper must reject resource_sequences overflow: ' . $seqKey);
+        check(!file_exists($seqArchive), 'Sequence overflow pack must not produce archive: ' . $seqKey);
+    }
+    $missingSeqStage = $root . '/seq-missing-stage';
+    copyTree($currentStage, $missingSeqStage);
+    $missingSeqDb = new PDO('sqlite:' . $missingSeqStage . '/db/data.sqlite', null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+    $missingSeqDb->exec("DELETE FROM resource_sequences WHERE name = 'devices'");
+    $missingSeqDb = null;
+    $missingSeqArchive = $root . '/seq-missing.zip';
+    fwrite($currentWorker[1][0], json_encode(['command' => 'pack', 'root' => $missingSeqStage, 'destination' => $missingSeqArchive], JSON_THROW_ON_ERROR) . "\n");
+    fflush($currentWorker[1][0]);
+    $missingSeqLine = fgets($currentWorker[1][1]);
+    check(is_string($missingSeqLine), 'Worker stopped on missing sequence pack');
+    $missingSeqResponse = json_decode($missingSeqLine, true, 512, JSON_THROW_ON_ERROR);
+    check(($missingSeqResponse['ok'] ?? null) === false && str_contains((string)($missingSeqResponse['error'] ?? ''), 'sequence'), 'Full helper must reject missing required resource_sequences row');
+    check(!file_exists($missingSeqArchive), 'Missing sequence pack must not produce archive');
+    $staleRevisionStage = $root . '/stale-revision-stage';
+    copyTree($currentStage, $staleRevisionStage);
+    $staleRevisionDb = new PDO('sqlite:' . $staleRevisionStage . '/db/data.sqlite', null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+    $staleRevisionDb->exec("INSERT INTO link_systems(name, color_key) VALUES ('Revision test', 'teal')");
+    $staleRevisionDb->exec("UPDATE resource_sequences SET value = value - 1 WHERE name = 'revision'");
+    $staleRevisionDb = null;
+    $staleRevisionArchive = $root . '/stale-revision.zip';
+    rpc($currentWorker, ['command' => 'pack', 'root' => $staleRevisionStage, 'destination' => $staleRevisionArchive], false);
+    check(!file_exists($staleRevisionArchive), 'Stale revision sequence must not produce archive');
+
+    $missingSnapEnv = array_merge($environment, ['NETARIUM_DB_FILE' => $root . '/nonexistent-snapshot.sqlite']);
+    $missingSnapProc = proc_open([PHP_BINARY, $candidateApp . '/scripts/full-backup-helper.php', $candidateApp],
+        [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $missingSnapPipes, null, $missingSnapEnv);
+    check(is_resource($missingSnapProc), 'Cannot launch missing-db snapshot worker');
+    fwrite($missingSnapPipes[0], json_encode(['command' => 'snapshot', 'destination' => $root . '/should-not-exist.sqlite'], JSON_THROW_ON_ERROR) . "\n");
+    fflush($missingSnapPipes[0]);
+    $missingSnapLine = fgets($missingSnapPipes[1]);
+    check(is_string($missingSnapLine), 'Worker stopped on missing-db snapshot');
+    $missingSnapResponse = json_decode($missingSnapLine, true, 512, JSON_THROW_ON_ERROR);
+    @fwrite($missingSnapPipes[0], json_encode(['command' => 'exit']) . "\n");
+    @fclose($missingSnapPipes[0]); @fclose($missingSnapPipes[1]); @fclose($missingSnapPipes[2]); proc_close($missingSnapProc);
+    check(($missingSnapResponse['ok'] ?? null) === false && str_contains((string)($missingSnapResponse['error'] ?? ''), 'Database missing'), 'Snapshot must reject missing DB file');
+    check(!file_exists($root . '/should-not-exist.sqlite') && !file_exists($root . '/nonexistent-snapshot.sqlite'), 'Missing DB snapshot must not create empty files');
     check(hash_file('sha256', $dbFile) === $liveDbHash && hash_file('sha256', $dbFile . '-wal') === $liveWalHash, 'Backup changed live DB/WAL bytes');
     foreach ($liveRows as $table => $rows) {
         check($db->query("SELECT * FROM $table")->fetchAll(PDO::FETCH_ASSOC) === $rows, 'Backup changed live rows: ' . $table);

@@ -14,6 +14,7 @@ import {
     hideCanvasContextToolbar,
     showCanvasContextToolbar
 } from '../ui/canvas-context-toolbar.js';
+import { closeHelpPopover } from '../ui/help-popover.js';
 import {
     isCurrentUserAdmin,
     requireAdminUiAction
@@ -338,7 +339,10 @@ export function toggleFloorPlanAdjustMode() {
 export function syncFloorPlanAdjustModeUi() {
     document.body.classList.toggle('floor-plan-adjusting', appState.floorPlanAdjustMode);
     if (appState.floorPlanAdjustMode) showCanvasContextToolbar('floor-plan', finishFloorPlanAdjustMode);
-    else hideCanvasContextToolbar('floor-plan');
+    else {
+        closeHelpPopover({ triggerId: 'floor-plan-help-btn' });
+        hideCanvasContextToolbar('floor-plan');
+    }
     updateFloorPlanSettingsButtons();
 }
 

@@ -6,9 +6,9 @@
 # preflight and CLI installation checks, then fails the post-start HTTP probe. Exit must be nonzero.
 [CmdletBinding()]
 param(
-    [ValidateSet('Inspect', 'DryRun', 'Fresh', 'Repeat', 'Uninstall', 'RemoveData', 'Update', 'SetupRollback', 'UpdateRollback', 'Compare')]
+    [ValidateSet('Inspect', 'DryRun', 'Fresh', 'Repeat', 'Uninstall', 'RemoveData', 'Update', 'SetupRollback', 'UpdateRollback', 'MenuPreview', 'Backup', 'Restore', 'RestoreRollback', 'Compare')]
     [string]$Scenario = 'Inspect',
-    [ValidateSet('Inspect', 'DryRun', 'Fresh', 'Repeat', 'Uninstall', 'RemoveData', 'Update', 'SetupRollback', 'UpdateRollback')]
+    [ValidateSet('Inspect', 'DryRun', 'Fresh', 'Repeat', 'Uninstall', 'RemoveData', 'Update', 'SetupRollback', 'UpdateRollback', 'MenuPreview', 'Backup', 'Restore', 'RestoreRollback')]
     [string]$CompareScenario = 'UpdateRollback',
     [ValidateSet('Fresh', 'Repeat', 'Uninstall', 'RemoveData', 'Update', 'SetupRollback', 'UpdateRollback')]
     [string]$DryRunAction = 'Uninstall',
@@ -33,7 +33,9 @@ param(
     [switch]$AllowDestructive,
     [string]$ConfirmTarget,
     [switch]$RemoveData,
-    [string]$ConfirmRemoveData
+    [string]$ConfirmRemoveData,
+    [switch]$AutoDiscover,
+    [string]$Archive
 )
 
 $ErrorActionPreference = 'Stop'
@@ -160,6 +162,16 @@ function Compare-LifecycleSnapshots {
         $beforeShared = @($Before.Iis.FastCgi | Where-Object { $_.FullPath -ieq $Cgi -and -not $_.HasArguments })
         $afterShared = @($After.Iis.FastCgi | Where-Object { $_.FullPath -ieq $Cgi -and -not $_.HasArguments })
         Add-LifecycleCheck 'shared FastCGI unchanged' (Compare-LifecycleValue $beforeShared $afterShared) 'Shared PHP mapping unchanged' 'See before/after FastCGI snapshots'
+    }
+    if ($Mode -in @('MenuPreview', 'Backup', 'Restore', 'RestoreRollback')) {
+        $unchanged = @('Iis', 'Config', 'Program', 'Unmanaged', 'Rollback')
+        if ($Mode -ne 'Restore') { $unchanged += @('Data', 'Db', 'Acl') }
+        foreach ($part in $unchanged) {
+            $a = switch ($part) { 'Iis' { $Before.Iis } 'Acl' { $Before.Acl } 'Db' { $Before.Db.Hash } default { $Before.Files.$part } }
+            $b = switch ($part) { 'Iis' { $After.Iis } 'Acl' { $After.Acl } 'Db' { $After.Db.Hash } default { $After.Files.$part } }
+            Add-LifecycleCheck "$part restored/unchanged" (Compare-LifecycleValue $a $b) 'Identical snapshot fields' 'See before/after snapshots'
+        }
+        return
     }
     $expectInstalled = $Mode -in @('Fresh', 'Repeat', 'Update', 'UpdateRollback')
     if ($Mode -notin @('Inspect', 'DryRun', 'Compare')) {
@@ -356,20 +368,71 @@ function Assert-LifecyclePaths {
     }
 }
 function Invoke-LifecycleNative {
-    param([string]$ScriptPath, [string[]]$Arguments, [bool]$ShouldSucceed, [string]$ExpectedFailureMarker = '')
+    param([string]$ScriptPath, [string[]]$Arguments, [bool]$ShouldSucceed, [string]$ExpectedFailureMarker = '', [string]$EncodedCommand)
     $exe = (Get-Command powershell.exe -ErrorAction Stop).Source
     $script:failureMarkerSeen = $false
-    # Discard native output immediately; retain only a boolean for the known HTTP 503 failure.
+    # Retain only whether the expected failure was reached; child output can contain secrets.
     $ErrorActionPreference = 'Continue' # Native stderr is an ErrorRecord in Windows PowerShell 5.1.
-    & $exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $ScriptPath @Arguments 2>&1 |
+    $entry = if ($EncodedCommand) { @('-EncodedCommand', $EncodedCommand) } else { @('-File', $ScriptPath) + $Arguments }
+    & $exe -NoProfile -NonInteractive -ExecutionPolicy Bypass @entry 2>&1 |
         ForEach-Object {
             if ($ExpectedFailureMarker -and $_.ToString().Contains($ExpectedFailureMarker)) {
                 $script:failureMarkerSeen = $true
             }
         } | Out-Null
     $code = $LASTEXITCODE
-    Add-LifecycleCheck 'process exit' ($null -ne $code -and (($code -eq 0) -eq $ShouldSucceed)) $(if ($ShouldSucceed) { '0' } else { 'nonzero (injected HTTP failure)' }) ([string]$code)
+    Add-LifecycleCheck 'process exit' ($null -ne $code -and (($code -eq 0) -eq $ShouldSucceed)) $(if ($ShouldSucceed) { '0' } else { 'nonzero (injected failure)' }) ([string]$code)
     return $code
+}
+
+function New-LifecycleRestoreFailureCommand {
+    param([string]$ScriptPath, [hashtable]$Parameters)
+    $request = @{ ScriptPath = $ScriptPath; Parameters = $Parameters } | ConvertTo-Json -Compress
+    $payload = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($request))
+    $command = @'
+$ErrorActionPreference = 'Stop'
+$request = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('__PAYLOAD__')) | ConvertFrom-Json
+$parameters = @{}
+foreach ($entry in $request.Parameters.PSObject.Properties) { $parameters[$entry.Name] = $entry.Value }
+$global:netariumLifecycleRestorePlacements = 0
+function Move-Item {
+    param([string]$LiteralPath, [string]$Destination)
+    if ((Split-Path -Leaf $LiteralPath) -eq 'new' -and (Split-Path -Leaf (Split-Path -Parent $LiteralPath)) -like '.netarium-stage-*') {
+        $global:netariumLifecycleRestorePlacements++
+        if ($global:netariumLifecycleRestorePlacements -eq 2) { throw 'Lifecycle fault after first restore placement.' }
+    }
+    Microsoft.PowerShell.Management\Move-Item -LiteralPath $LiteralPath -Destination $Destination -ErrorAction Stop
+}
+try { & $request.ScriptPath @parameters; exit 0 } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
+'@
+    return [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command.Replace('__PAYLOAD__', $payload)))
+}
+
+function Test-LifecycleRestoredFiles {
+    param([string]$ArchivePath, $Snapshot)
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $zip = [IO.Compression.ZipFile]::OpenRead($ArchivePath)
+    try {
+        $entry = $zip.GetEntry('manifest.json')
+        Assert-Lifecycle ($entry -and $entry.Length -le 32MB) 'Backup manifest is missing or exceeds the lifecycle read limit.'
+        $reader = [IO.StreamReader]::new($entry.Open())
+        try { $manifest = $reader.ReadToEnd() | ConvertFrom-Json } finally { $reader.Dispose() }
+    } finally { $zip.Dispose() }
+    $files = @{}
+    foreach ($entry in $Snapshot.Files.Data) {
+        if ($entry.IsDirectory) { continue }
+        if ($entry.RelativePath -match '\Auploads/(floorplans|device_images)/') {
+            $files[$entry.RelativePath.Substring(8)] = $entry.Sha256
+        } elseif ($entry.RelativePath -eq 'db/data.sqlite') {
+            $files[$entry.RelativePath] = $entry.Sha256
+        }
+    }
+    $expected = @($manifest.files.PSObject.Properties)
+    if ($manifest.schema_version -ne $Snapshot.Db.Version -or $files.Count -ne $expected.Count) { return $false }
+    foreach ($entry in $expected) {
+        if ($files[$entry.Name] -cne $entry.Value.sha256) { return $false }
+    }
+    return $true
 }
 function Assert-LifecycleOwnership {
     param([object]$State, [bool]$MustExist, [bool]$AllowRetainedUninstall = $false)
@@ -436,6 +499,8 @@ $fingerprintKey = $null
 $originalReleaseHash = $null
 $expectedProgram = $null
 $expectedExampleHash = $null
+$archiveHash = $null
+$createdArchive = $null
 try {
     if (-not $ReportPath) { $ReportPath = Join-Path ([IO.Path]::GetTempPath()) ('netarium-lifecycle-' + [guid]::NewGuid().ToString('N') + '.json') }
     $ReportPath = [IO.Path]::GetFullPath($ReportPath)
@@ -482,10 +547,18 @@ try {
         }
         Assert-Lifecycle (-not $RemoveData -or $Scenario -eq 'RemoveData') 'RemoveData switch is permitted only in RemoveData scenario.'
         if ($Scenario -eq 'RemoveData') { Assert-Lifecycle ($RemoveData -and $ConfirmRemoveData -ceq ('REMOVE-DATA:' + $SiteName)) 'RemoveData requires -RemoveData and -ConfirmRemoveData REMOVE-DATA:<SiteName>.' }
-        if ($Scenario -notin @('Inspect', 'DryRun')) {
+        Assert-Lifecycle (-not $AutoDiscover -or $Scenario -in @('Update', 'UpdateRollback', 'Backup', 'Restore', 'Uninstall')) 'AutoDiscover is supported only for Update, UpdateRollback, Backup, Restore and Uninstall.'
+        if ($AutoDiscover -and $Scenario -in @('Update', 'UpdateRollback', 'Uninstall')) {
+            Assert-Lifecycle ($RollbackRoot -ieq ($InstallRoot + '-rollback')) 'AutoDiscover requires the default RollbackRoot.'
+        }
+        if ($Scenario -in @('Restore', 'RestoreRollback')) { Assert-Lifecycle ([bool]$Archive) 'Restore scenarios require an explicit archive.' }
+        if ($Scenario -notin @('Inspect', 'DryRun', 'MenuPreview')) {
             Assert-Lifecycle ($AllowDestructive -and $ConfirmTarget -ceq ($SiteName + '/' + $ApplicationPoolName + '/' + $HostName)) 'Destructive scenario requires -AllowDestructive and exact -ConfirmTarget Site/Pool/Host.'
+        }
+        if ($Scenario -notin @('Inspect', 'DryRun')) {
+            $script:phase = 'administrator preflight'
             $principal = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
-            Assert-Lifecycle ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) 'Administrator privileges required for destructive acceptance scenarios.'
+            Assert-Lifecycle ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) 'Run this scenario in an elevated Windows PowerShell.'
         }
         . (Join-Path $PSScriptRoot 'iis-lifecycle-state.ps1')
         $fingerprintKey = New-Object byte[] 32
@@ -496,8 +569,46 @@ try {
         $before = Get-LifecycleSnapshot @snapshotArguments
         Assert-LifecycleSnapshotShape -Snapshot $before
         Save-LifecycleJson -Path ([IO.Path]::ChangeExtension($ReportPath, '.before.json')) -Value $before
-        if ($Scenario -notin @('Inspect', 'DryRun')) {
-            $exists = $Scenario -in @('Repeat', 'Uninstall', 'RemoveData', 'Update', 'UpdateRollback')
+        if ($Scenario -in @('MenuPreview', 'Backup', 'Restore', 'RestoreRollback') -or $AutoDiscover -or $Archive) {
+            . (Join-Path $PSScriptRoot 'deployment-common.ps1')
+            . (Join-Path $PSScriptRoot 'deployment-context.ps1')
+        }
+        $backupDir = $InstallRoot + '-backups'
+        $workRoot = $InstallRoot + '-work'
+        if ($Scenario -in @('MenuPreview', 'Backup', 'Restore', 'RestoreRollback')) {
+            foreach ($directory in @($backupDir, $workRoot)) {
+                foreach ($otherPath in @($SourcePath, $RollbackRoot, $ReportPath)) {
+                    Assert-Lifecycle (-not (Test-NetariumPathOverlap $directory $otherPath)) 'Backup and work directories must be outside other lifecycle paths.'
+                }
+            }
+        }
+        if ($Archive) {
+            $Archive = [IO.Path]::GetFullPath($Archive)
+            Assert-NetariumNoReparsePoint $Archive
+            foreach ($directory in @($InstallRoot, $RollbackRoot, $workRoot)) {
+                Assert-Lifecycle (-not (Test-NetariumPathOverlap $Archive $directory)) 'Archive must be outside the installation, rollback and work directories.'
+            }
+            $archiveHash = (Get-FileHash -LiteralPath $Archive -Algorithm SHA256 -ErrorAction Stop).Hash
+        }
+        if ($Scenario -eq 'MenuPreview') {
+            $script:phase = 'menu preview'
+            Assert-LifecycleOwnership -State $before -MustExist $true
+            $seen = @{}
+            $exe = (Get-Command powershell.exe -ErrorAction Stop).Source
+            & $exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $SourcePath 'scripts/manage.ps1') -PlanOnly |
+                ForEach-Object {
+                    if ($_ -match '\AResult: (Setup|Update|Backup|Restore|Uninstall) (previewed|cancelled)\.') {
+                        $seen[$Matches[1] + ' ' + $Matches[2]] = $true
+                    }
+                    Write-Host $_
+                }
+            Add-LifecycleCheck 'menu exit' ($LASTEXITCODE -eq 0) '0' ([string]$LASTEXITCODE)
+            foreach ($key in @('Setup previewed', 'Update previewed', 'Backup previewed', 'Restore previewed', 'Uninstall previewed', 'Uninstall cancelled')) {
+                Add-LifecycleCheck "menu $key" ($seen.ContainsKey($key)) 'Result observed' 'Operator preview session'
+            }
+        }
+        if ($Scenario -notin @('Inspect', 'DryRun', 'MenuPreview')) {
+            $exists = $Scenario -in @('Repeat', 'Uninstall', 'RemoveData', 'Update', 'UpdateRollback', 'Backup', 'Restore', 'RestoreRollback')
             Assert-LifecycleOwnership -State $before -MustExist $exists -AllowRetainedUninstall ($Scenario -eq 'RemoveData')
             if ($Scenario -in @('Fresh', 'Update', 'SetupRollback', 'UpdateRollback')) {
                 Assert-Lifecycle (Test-Path -LiteralPath (Join-Path $SourcePath 'public/login.php') -PathType Leaf) 'Release login.php missing.'
@@ -518,21 +629,72 @@ try {
             $commonArgs = @('-InstallRoot', $InstallRoot, '-SiteName', $SiteName, '-ApplicationPoolName', $ApplicationPoolName, '-PhpCgiPath', $PhpCgiPath, '-RollbackRoot', $RollbackRoot)
             $setupArgs = @($commonArgs) + @('-SourcePath', $release, '-Protocol', $Protocol, '-Port', [string]$Port, '-HostName', $HostName, '-VerificationUrl', $VerificationUrl.AbsoluteUri, '-MinimumPhpMemoryLimitMiB', [string]$MinimumPhpMemoryLimitMiB, '-MinimumPhpMaxExecutionTimeSeconds', [string]$MinimumPhpMaxExecutionTimeSeconds, '-FastCgiActivityTimeoutSeconds', [string]$FastCgiActivityTimeoutSeconds, '-FastCgiRequestTimeoutSeconds', [string]$FastCgiRequestTimeoutSeconds, '-NonInteractive')
             if ($Protocol -eq 'https') { $setupArgs += @('-CertificateThumbprint', $CertificateThumbprint) }
-            $updateArgs = @($commonArgs) + @('-SourcePath', $release, '-VerificationUrl', $VerificationUrl.AbsoluteUri)
+            $updateArgs = @($commonArgs) + @('-SourcePath', $release, '-VerificationUrl', $VerificationUrl.AbsoluteUri, '-NonInteractive')
             $uninstallArgs = @($commonArgs) + @('-NonInteractive', '-Force')
-            $scriptName = switch ($Scenario) { { $_ -in @('Fresh', 'Repeat', 'SetupRollback') } { 'setup-iis.ps1'; break } { $_ -in @('Update', 'UpdateRollback') } { 'update.ps1'; break } default { 'uninstall-iis.ps1' } }
-            $arguments = switch ($scriptName) { 'setup-iis.ps1' { $setupArgs } 'update.ps1' { $updateArgs } default { $uninstallArgs } }
-            if ($Scenario -eq 'RemoveData') { $arguments += '-RemoveData' }
-            # Native deployment is invoked only after ownership and opt-in guards.
+            $scriptName = switch ($Scenario) {
+                { $_ -in @('Fresh', 'Repeat', 'SetupRollback') } { 'setup-iis.ps1'; break }
+                { $_ -in @('Update', 'UpdateRollback') } { 'update.ps1'; break }
+                'Backup' { 'backup-full.ps1' }
+                { $_ -in @('Restore', 'RestoreRollback') } { 'restore-full.ps1'; break }
+                default { 'uninstall-iis.ps1' }
+            }
+            $cli = Join-Path $PSScriptRoot $scriptName
+            $encoded = ''
+            $arguments = switch ($scriptName) {
+                'setup-iis.ps1' { $setupArgs }
+                'update.ps1' { $updateArgs }
+                'uninstall-iis.ps1' { $uninstallArgs }
+                default {
+                    $php = Join-Path (Split-Path -Parent $PhpCgiPath) 'php.exe'
+                    @('-InstallRoot', $InstallRoot, '-SiteName', $SiteName, '-ApplicationPoolName', $ApplicationPoolName,
+                        '-PhpPath', $php, '-VerificationUrl', $VerificationUrl.AbsoluteUri, '-NonInteractive')
+                }
+            }
+            if ($Scenario -eq 'Backup') {
+                $existingArchives = @(if (Test-Path -LiteralPath $backupDir) {
+                    Get-ChildItem -LiteralPath $backupDir -Filter 'netarium-full-*.zip' -File | ForEach-Object { $_.FullName }
+                })
+                $arguments += @('-BackupDirectory', $backupDir)
+            } elseif ($Scenario -eq 'Restore') {
+                $arguments += @('-Archive', $Archive, '-WorkRoot', $workRoot)
+            } elseif ($Scenario -eq 'RestoreRollback') {
+                $encoded = New-LifecycleRestoreFailureCommand $cli @{
+                    InstallRoot = $InstallRoot; SiteName = $SiteName; ApplicationPoolName = $ApplicationPoolName
+                    PhpPath = $php; VerificationUrl = @($VerificationUrl.AbsoluteUri); NonInteractive = $true
+                    Archive = $Archive; WorkRoot = $workRoot
+                }
+            } elseif ($Scenario -eq 'RemoveData') {
+                $null = Invoke-LifecycleNative -ScriptPath $cli -Arguments (@($commonArgs) + @('-RemoveData', '-NonInteractive')) `
+                    -ShouldSucceed $false -ExpectedFailureMarker 'NonInteractive -RemoveData requires -Force.'
+                Assert-Lifecycle $script:failureMarkerSeen 'Full removal without Force did not reach its confirmation guard.'
+                $arguments += '-RemoveData'
+            }
+            if ($AutoDiscover) {
+                $target = Get-NetariumDeploymentContext -NonInteractive
+                Assert-Lifecycle ($target.SiteName -ieq $SiteName -and $target.ApplicationPoolName -ieq $ApplicationPoolName -and
+                    $target.InstallRoot -ieq $InstallRoot -and $target.PhpCgiPath -ieq $PhpCgiPath) 'Unfiltered discovery must resolve only the dedicated target.'
+                $cli = Join-Path $release "scripts/$scriptName"
+                $arguments = @('-NonInteractive')
+                if ($Scenario -eq 'Restore') { $arguments += @('-Archive', $Archive) }
+            }
             $marker = switch ($Scenario) {
                 'SetupRollback' { 'status=503' }
                 'UpdateRollback' { 'update: 503' }
+                'RestoreRollback' { 'Lifecycle fault after first restore placement.' }
                 default { '' }
             }
             $script:phase = "invoke $scriptName"
-            $exitCode = Invoke-LifecycleNative -ScriptPath (Join-Path $PSScriptRoot $scriptName) -Arguments $arguments -ShouldSucceed ($Scenario -notin @('SetupRollback', 'UpdateRollback')) -ExpectedFailureMarker $marker
+            $exitCode = Invoke-LifecycleNative -ScriptPath $cli -Arguments $arguments -ShouldSucceed (-not $marker) -ExpectedFailureMarker $marker -EncodedCommand $encoded
             if ($marker) {
-                Add-LifecycleCheck 'injected failure reached HTTP probe' $script:failureMarkerSeen 'Known post-start login.php HTTP 503 failure' $(if ($script:failureMarkerSeen) { 'Marker found without logging child output' } else { 'Marker not found' })
+                Add-LifecycleCheck 'injected failure reached probe or placement' $script:failureMarkerSeen 'Known failure reached' $(if ($script:failureMarkerSeen) { 'Marker found without logging child output' } else { 'Marker not found' })
+            }
+            if ($Scenario -eq 'Backup') {
+                $newArchives = @(if (Test-Path -LiteralPath $backupDir) {
+                    Get-ChildItem -LiteralPath $backupDir -Filter 'netarium-full-*.zip' -File |
+                        Where-Object { $_.FullName -notin $existingArchives }
+                })
+                if ($newArchives.Count -eq 1 -and $newArchives[0].Length -gt 0) { $createdArchive = $newArchives[0].FullName }
+                Add-LifecycleCheck 'full backup created' ([bool]$createdArchive) 'One new nonempty archive' "New archives: $($newArchives.Count)"
             }
         }
         if ($Scenario -in @('Fresh', 'Repeat', 'Update', 'UpdateRollback')) { $snapshotArguments.Remove('SkipHttp') }
@@ -546,6 +708,13 @@ try {
         Save-LifecycleJson -Path ([IO.Path]::ChangeExtension($ReportPath, '.after.json')) -Value $after
         $script:phase = 'compare snapshots'
         Compare-LifecycleSnapshots -Before $before -After $after -Mode $Scenario -Name $SiteName -Pool $ApplicationPoolName -Cgi $PhpCgiPath
+        if ($Scenario -eq 'Restore' -and $exitCode -eq 0) {
+            Add-LifecycleCheck 'restored DB and images' (Test-LifecycleRestoredFiles $Archive $after) 'Current schema and archived file hashes' 'Compare ZIP manifest with after snapshot'
+        }
+        if ($archiveHash) {
+            $finalHash = if (Test-Path -LiteralPath $Archive -PathType Leaf) { (Get-FileHash -LiteralPath $Archive -Algorithm SHA256).Hash }
+            Add-LifecycleCheck 'external backup retained' ($archiveHash -ceq $finalHash) 'External backup exists with original hash' 'Compare archive before/after'
+        }
         if ($null -ne $expectedProgram) {
             $actualProgram = @($after.Files.Program | Where-Object { -not $_.IsDirectory } | ForEach-Object {
                 [pscustomobject]@{ RelativePath = $_.RelativePath; Sha256 = $_.Sha256 }
@@ -593,7 +762,7 @@ try {
         catch { Add-LifecycleCheck 'fixture cleanup' $false 'Fixture removed' 'Removal failed' 'Remove temporary fixture manually.' }
     }
     if ($fingerprintKey) { [Array]::Clear($fingerprintKey, 0, $fingerprintKey.Length) }
-    $report = [pscustomobject]@{ Scenario = $Scenario; Before = if ($before -and $Scenario -ne 'Compare') { [IO.Path]::ChangeExtension($ReportPath, '.before.json') } else { $BeforeJson }; After = if ($after -and $Scenario -ne 'Compare') { [IO.Path]::ChangeExtension($ReportPath, '.after.json') } else { $AfterJson }; Rows = @($rows.ToArray()) }
+    $report = [pscustomobject]@{ Scenario = $Scenario; Before = if ($before -and $Scenario -ne 'Compare') { [IO.Path]::ChangeExtension($ReportPath, '.before.json') } else { $BeforeJson }; After = if ($after -and $Scenario -ne 'Compare') { [IO.Path]::ChangeExtension($ReportPath, '.after.json') } else { $AfterJson }; ArchiveCreated = $createdArchive; Rows = @($rows.ToArray()) }
     try { Save-LifecycleJson -Path $ReportPath -Value $report }
     catch { $script:failed = $true; Write-Host 'FAIL: unable to persist lifecycle report.' }
     foreach ($row in $rows) { Write-Host ($row.Result + ' ' + $row.Scenario + ' / ' + $row.Check + ' (' + $row.Actual + ')') }

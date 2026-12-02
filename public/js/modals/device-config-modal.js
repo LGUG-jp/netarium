@@ -7,12 +7,15 @@
 import { appState, getDeviceById } from '../core/state.js';
 import { apiFetch } from '../core/api-client.js';
 import { eventBus } from '../core/event-bus.js';
-import { registerModalOpen, registerModalClose } from '../core/modal-focus.js';
+import { getTopModalContainer, registerModalOpen, registerModalClose } from '../core/modal-focus.js';
 import { chooseUnsavedChanges } from '../core/unsaved-changes-dialog.js';
 import { formatStatusTime } from '../core/utils.js';
 import { isCurrentUserAdmin } from '../ui/access-control.js';
 import { showToast } from '../ui/toast.js';
 import { CONFIG_MAX_BYTES, normalizeConfigText, validateConfigText, compareConfigLines } from '../core/device-config.js';
+import { setInputError } from '../ui/field-errors.js';
+
+const CONFIG_MEMO_LIMIT = 200;
 
 function node(tag, text = null, className = '') {
     const el = document.createElement(tag);
@@ -37,8 +40,6 @@ function svgIcon(name) {
         svg.innerHTML = '<polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>';
     } else if (name === 'plus') {
         svg.innerHTML = '<line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line>';
-    } else if (name === 'save') {
-        svg.innerHTML = '<path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"></path><polyline points="17 21 17 13 7 13 7 21"></polyline><polyline points="7 3 7 8 15 8"></polyline>';
     } else if (name === 'doc') {
         svg.setAttribute('width', '40');
         svg.setAttribute('height', '40');
@@ -111,12 +112,18 @@ export function createDeviceConfigTab({ onBusyChange = () => {}, onRequestActiva
     }
 
     function errorMessage(error) {
-        conflict = error.status === 409;
-        message(conflict
-            ? '機器またはConfig履歴が変更されています。入力を保持しています。「再読込」で状態を確認してください。'
-            : error.status === 401
-                ? 'ログインの有効期限が切れました。入力を保持しています。'
-                : '操作に失敗しました。入力・履歴を保持しています。状態を確認してから再試行してください。');
+        const isOperationBusy = error.status === 409
+            && (error.details?.reason === 'operation_busy' || error.data?.details?.reason === 'operation_busy');
+        const isVersionConflict = error.status === 409 && !isOperationBusy;
+        // 一時ビジーや再読込エラーで既存の未解決コンフリクトを解除しない。
+        conflict = conflict || isVersionConflict;
+        message(isOperationBusy
+            ? '他の排他処理（保守・バックアップ・復元等）を実行中です。入力を保持しています。時間をおいて再試行してください。'
+            : isVersionConflict
+                ? '機器またはConfig履歴が変更されています。入力を保持しています。「再読込」で状態を確認してください。'
+                : error.status === 401
+                    ? 'ログインの有効期限が切れました。入力を保持しています。'
+                    : '操作に失敗しました。入力・履歴を保持しています。状態を確認してから再試行してください。');
     }
 
     function focusBody() {
@@ -325,8 +332,8 @@ export function createDeviceConfigTab({ onBusyChange = () => {}, onRequestActiva
             actions.appendChild(deleteBanner);
         } else if (mode === 'edit') {
             button('キャンセル', () => leaveEditor(), actions, 'secondary', 'device-config-edit-cancel');
-            const saveBtn = button('保存', () => saveDraft(), actions, 'primary', 'device-config-save');
-            saveBtn.prepend(svgIcon('save'), document.createTextNode(' '));
+            const saveBtn = button('登録', () => saveDraft(), actions, 'primary', 'device-config-save');
+            saveBtn.prepend(svgIcon('plus'), document.createTextNode(' '));
             saveBtn.title = '入力したConfigを新しい版として登録します（個票の基本情報とは別に保存されます）';
             saveBtn.disabled = busy || conflict;
         } else {
@@ -610,29 +617,28 @@ export function createDeviceConfigTab({ onBusyChange = () => {}, onRequestActiva
         form.appendChild(textGroup);
 
         const memoGroup = node('div', null, 'device-config-form-group');
-        const memoHeader = node('div', null, 'device-config-form-header');
-        const memoLabel = node('label', '変更メモ（任意、200文字まで）', 'device-config-form-label');
+        const memoLabel = node('label', `変更メモ（任意、${CONFIG_MEMO_LIMIT}文字まで）`, 'device-config-form-label');
         memoLabel.htmlFor = 'device-config-memo';
-
-        const memoCounter = node('span', `${draft.memo.length}/200`, 'device-config-form-counter');
-        memoCounter.id = 'device-config-memo-count';
-
-        memoHeader.append(memoLabel, memoCounter);
 
         const memoInput = node('input', null, 'device-config-memo-input');
         memoInput.type = 'text';
         memoInput.id = 'device-config-memo';
-        memoInput.maxLength = 200;
         memoInput.value = draft.memo;
         memoInput.placeholder = '変更内容のメモを入力してください（例：バージョンアップ、設定変更 など）';
         memoInput.disabled = busy;
+        const memoError = node('p', '', 'form-error');
+        memoError.id = 'device-config-memo-error';
+        memoError.hidden = true;
+        memoError.setAttribute('aria-live', 'polite');
 
         memoInput.addEventListener('input', () => {
             draft.memo = memoInput.value;
-            memoCounter.textContent = `${draft.memo.length}/200`;
+            if (!memoError.hidden && Array.from(draft.memo).length <= CONFIG_MEMO_LIMIT) {
+                setInputError(memoInput, memoError, '');
+            }
         });
 
-        memoGroup.append(memoHeader, memoInput);
+        memoGroup.append(memoLabel, memoInput, memoError);
         form.appendChild(memoGroup);
 
         return form;
@@ -1043,7 +1049,7 @@ export function createDeviceConfigTab({ onBusyChange = () => {}, onRequestActiva
         if (busy) return false;
         if (dirtyDraft()) {
             const choice = await chooseUnsavedChanges('Configに未保存の入力があります。どうしますか？');
-            if (choice === 'save') return saveDraft();
+            if (choice === 'save') return saveDraft({ afterConfirmation: true });
             if (choice !== 'discard') return false;
         }
         draft = null;
@@ -1054,8 +1060,23 @@ export function createDeviceConfigTab({ onBusyChange = () => {}, onRequestActiva
         return true;
     }
 
-    async function saveDraft() {
+    async function saveDraft({ afterConfirmation = false } = {}) {
         if (!isCurrentUserAdmin() || busy || conflict || appState.authExpired || !draft || !isConfirmedDevice(device)) return false;
+        if (Array.from(draft.memo).length > CONFIG_MEMO_LIMIT) {
+            const input = document.getElementById('device-config-memo');
+            setInputError(input, document.getElementById('device-config-memo-error'),
+                `変更メモは${CONFIG_MEMO_LIMIT}文字以内で入力してください`);
+            if (afterConfirmation && input) {
+                if (!active) onRequestActivate();
+                // 確認ダイアログの復帰より後に、表示中の修正欄へ移す。
+                window.requestAnimationFrame(() => {
+                    if (active && getTopModalContainer()?.contains(input)) input.focus();
+                });
+            } else {
+                input?.focus();
+            }
+            return false;
+        }
         let content;
         try {
             content = validateConfigText(draft.content);
@@ -1285,12 +1306,9 @@ export function createDeviceConfigTab({ onBusyChange = () => {}, onRequestActiva
         if (mode === 'edit' && dirtyDraft()) {
             const choice = await chooseUnsavedChanges('Configに未保存の入力があります。どうしますか？');
             if (choice === 'save') {
-                const saved = await saveDraft();
-                if (!saved) {
-                    onRequestActivate();
-                    return false;
-                }
-                return true;
+                const saved = await saveDraft({ afterConfirmation: true });
+                if (!saved && !active) onRequestActivate();
+                return saved;
             }
             if (choice !== 'discard') {
                 onRequestActivate();

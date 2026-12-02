@@ -7,11 +7,13 @@ import { chooseUnsavedChanges } from '../core/unsaved-changes-dialog.js';
 import { unmigratedVlanForLink } from '../core/legacy-link-vlans.js';
 import { isCurrentUserAdmin } from '../ui/access-control.js';
 import { setInputError } from '../ui/field-errors.js';
+import { closeHelpPopover, toggleHelpPopover } from '../ui/help-popover.js';
 import { confirmPortVlanAction } from './ledger-port-vlan-dialog.js';
 import { deleteUnmigratedVlan } from './ledger-legacy-vlans.js';
 
 const COLUMNS = ['自機ポート名', '自機 VLAN', 'ポート備考', '接続先機器', '接続先ポート', '接続系統', 'ラベル', '接続備考', '操作'];
 const ADD_PORT_LABEL = 'ポートのみ追加';
+const HELP_TRIGGER_ID = 'ledger-sheet-ports-help-btn';
 const deviceLabel = (device, id) => device?.name || `機器 #${id}`;
 const searchable = text => text.normalize('NFKC').toLocaleLowerCase();
 const COPY_FROM_PEER = '接続先 → この機器へコピー';
@@ -47,6 +49,51 @@ function button(label, handler, variant = 'secondary') {
     node.type = 'button';
     node.addEventListener('click', handler);
     return node;
+}
+
+function createPortLedgerHelp() {
+    const trigger = button('？接続・ポートについて', event => toggleHelpPopover(event.currentTarget), 'tertiary');
+    trigger.id = HELP_TRIGGER_ID;
+    trigger.setAttribute('aria-label', '機器個票の接続・ポートについて');
+    trigger.setAttribute('aria-expanded', 'false');
+    trigger.setAttribute('aria-controls', 'ledger-sheet-ports-help-popover');
+
+    const panel = element('section', '', 'help-popover');
+    panel.id = 'ledger-sheet-ports-help-popover';
+    panel.setAttribute('role', 'dialog');
+    panel.setAttribute('aria-labelledby', 'ledger-sheet-ports-help-title');
+    panel.hidden = true;
+    const header = element('header', '', 'help-popover-header');
+    const title = element('h2', '接続・ポートについて');
+    title.id = 'ledger-sheet-ports-help-title';
+    const close = element('button', '×', 'modal-close-btn');
+    close.type = 'button';
+    close.setAttribute('aria-label', '閉じる');
+    header.append(title, close);
+
+    const content = element('div', '', 'help-popover-content');
+    content.tabIndex = 0;
+    const list = element('ul');
+    for (const [label, description] of [
+        ['共通接続', '接続の情報はビュー間で共通です。接続線を表示するかは、ビュー内の機器やラックの配置と表示設定で決まります。'],
+        ['登録ポートと接続端点', 'ポートは接続がなくても登録できます。接続には両端があり、それぞれポートを指定できます。自機側を指定していない接続は「ポート未指定の接続」に表示します。'],
+        ['VLAN 設定', '接続の両端は、それぞれの登録ポートで VLAN 設定を管理します。片側を変更しても、反対側には自動で反映されません。'],
+        ['VLAN 設定のコピー', '両端のポートを保存してから、選んだ方向に設定値をコピーできます。変更するのは Netarium の台帳情報だけで、実機には設定を反映しません。']
+    ]) {
+        const item = element('li');
+        item.append(element('strong', `${label}：`), element('span', description));
+        list.append(item);
+    }
+    const guideItem = element('li');
+    const guide = element('a', '利用ガイド：接続・ポート（別タブ）');
+    guide.href = 'help-devices.html#device-ports';
+    guide.target = '_blank';
+    guide.rel = 'noopener';
+    guideItem.append(guide);
+    list.append(guideItem);
+    content.append(list);
+    panel.append(header, content);
+    return { trigger, panel };
 }
 
 function option(value, text) {
@@ -495,6 +542,7 @@ export function createLedgerPortTab({ openDevice, onBusyChange }) {
     let info = '';
     const pending = () => Boolean(submission && getPendingSave()?.payload === submission);
     const hasUnsavedDraft = () => !pending() && Boolean(editor?.hasInput());
+    const closeHelp = () => closeHelpPopover({ triggerId: HELP_TRIGGER_ID });
     const originButtons = new Map();
     const canDeleteLegacy = () => isCurrentUserAdmin() && !appState.authExpired && !appState.isPinging &&
         !getPendingSave() && !isSaveInFlight() && !hasUnsavedDraft();
@@ -807,12 +855,14 @@ export function createLedgerPortTab({ openDevice, onBusyChange }) {
             root = element('div');
             root.tabIndex = -1;
             addPort = addLink = null;
+            const toolbar = element('div', '', 'port-ledger-toolbar');
+            const help = createPortLedgerHelp();
+            toolbar.append(element('h3', 'ポートと共通接続'), help.trigger);
+            root.append(toolbar, help.panel);
             if (isCurrentUserAdmin()) {
-                const toolbar = element('div', '', 'port-ledger-toolbar');
                 addPort = button(ADD_PORT_LABEL, () => start({ key: 'new-port' }));
                 addLink = button('接続を追加', () => start({ key: 'new-link' }));
                 toolbar.append(addPort, addLink);
-                root.append(toolbar);
             }
             status = element('p', '', 'port-ledger-status');
             status.setAttribute('role', 'status');
@@ -873,8 +923,9 @@ export function createLedgerPortTab({ openDevice, onBusyChange }) {
     eventBus.on('auth:expired', syncStatus);
     // Ping の開始・終了とも、実行状態を更新してから台帳の再描画が通知される。
     eventBus.on('ledger:render', syncLegacyButton);
-    return { mount, openConnection, confirmLeave, hasUnsavedDraft, isBusy,
+    return { mount, openConnection, confirmLeave, hasUnsavedDraft, isBusy, closeHelp,
         clear: () => {
+            closeHelp();
             root = editor = submission = null;
             originButtons.clear();
         } };

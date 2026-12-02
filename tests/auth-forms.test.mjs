@@ -158,3 +158,39 @@ test('login: 既存照合は新規ポリシーも旧200文字上限も適用せ�
     assert.equal(dom.get('login-password-error').textContent, '! 入力してください');
     assert.equal(document.activeElement, password);
 });
+
+test('account-modal: renderUserList が DOM API で安全に操作セルを生成し user.id のHTML解釈を防ぐ', async t => {
+    const keys = ['window', 'document', 'HTMLElement', 'Element', 'fetch'];
+    const originals = new Map(keys.map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
+    const dom = installWorkspaceDom({ templates: ['templates/modals/account.php'], phpSetup: '$isAdmin = true;' });
+    const maliciousId = '99" data-injected="1"><script>';
+    globalThis.fetch = async url => {
+        if (String(url).includes('action=list_users')) {
+            return new Response(JSON.stringify({
+                ok: true,
+                users: [{ id: maliciousId, username: 'alice', role: 'viewer', is_active: true, last_login_at: null }]
+            }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        }
+        return new Response(JSON.stringify({ ok: true, users: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    };
+    const { closeAccountManagement, openUserManagement } = await import('../public/js/modals/account-modal.js');
+    t.after(() => {
+        closeAccountManagement();
+        for (const [key, descriptor] of originals) {
+            if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+            else delete globalThis[key];
+        }
+    });
+
+    await openUserManagement();
+    const tbody = dom.get('account-user-list-body');
+    assert.equal(tbody.querySelector('script'), null);
+    const resetInput = tbody.querySelector('.account-reset-password');
+    assert.ok(resetInput);
+    assert.equal(resetInput.id, `account-reset-password-${maliciousId}`);
+    assert.equal(resetInput.getAttribute('data-injected'), null);
+    assert.equal(tbody.querySelector('.account-user-active').getAttribute('aria-label'), 'aliceの有効状態');
+    assert.equal(tbody.querySelector('[data-account-action="update"]').getAttribute('aria-label'), 'aliceの変更を適用');
+    assert.equal(tbody.querySelector('[data-account-action="reset"]').getAttribute('aria-label'), 'aliceのパスワードを再設定');
+    assert.equal(tbody.querySelector('[data-account-action="delete"]').getAttribute('aria-label'), 'aliceを削除');
+});

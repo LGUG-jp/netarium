@@ -397,7 +397,7 @@
                     </div>
                 </div>
                 <button id="p-ping-help-btn" type="button" class="btn btn-tertiary btn-sm"
-                     aria-haspopup="dialog" aria-controls="ping-help-dialog">
+                     aria-haspopup="dialog" aria-controls="ping-help-popover" aria-expanded="false" data-help-side="left">
                     Ping結果について
                 </button>
             </div>
@@ -422,25 +422,20 @@
         </div>
     </aside>
 
-    <div id="ping-help-overlay" class="placement-manager-overlay" hidden>
-        <section id="ping-help-dialog" class="placement-manager-dialog link-route-help-dialog"
-            role="dialog" aria-modal="true" aria-labelledby="ping-help-title"
-            aria-describedby="ping-help-description" tabindex="-1">
-            <header class="placement-manager-header">
-                <h2 id="ping-help-title">Ping結果について</h2>
-                <button id="ping-help-close-btn" type="button" class="modal-close-btn"
-                     aria-label="閉じる">×</button>
-            </header>
-            <div class="link-route-help-content">
-                <p id="ping-help-description">PingのNGは機器停止を断定するものではありません。ICMP応答の無効化、ファイアウォール、ネットワーク経路などによって応答しない場合があります。</p>
-                <ul>
-                    <li>OK: Pingへの応答を確認しました。機器のすべての機能が正常であることを保証するものではありません。</li>
-                    <li>未確認: Ping結果が未取得、IP重複などで実行をスキップした、またはIPアドレスの変更などでリセットされた状態です。スキップ理由は監視詳細や結果一覧で確認できます。</li>
-                    <li>確認中: Pingを実行しています。完了後に結果を確認してください。</li>
-                </ul>
-            </div>
-        </section>
-    </div>
+    <section id="ping-help-popover" class="help-popover" role="dialog" aria-labelledby="ping-help-title" hidden>
+        <header class="help-popover-header">
+            <h2 id="ping-help-title">Ping結果について</h2>
+            <button type="button" class="modal-close-btn" aria-label="閉じる">×</button>
+        </header>
+        <div class="help-popover-content" tabindex="0">
+            <ul>
+                <li><strong>NG:</strong> 応答なし。ICMP 応答の無効化・ファイアウォール・通信経路が原因の場合もあり、機器停止とは限りません。</li>
+                <li><strong>OK:</strong> Ping に応答。すべての機能が正常とは限りません。</li>
+                <li><strong>未確認:</strong> 結果なし（未実行・IP 重複などによるスキップ・IP 変更などによるリセット）。スキップ理由は監視詳細や結果一覧で確認できます。</li>
+                <li><strong>確認中:</strong> Ping を実行中。完了後に結果を確認。</li>
+            </ul>
+        </div>
+    </section>
 
     <!-- 機器画像 拡大表示ダイアログ -->
     <div id="device-image-zoom-overlay" class="device-image-zoom-overlay" hidden>

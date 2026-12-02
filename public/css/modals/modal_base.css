@@ -366,6 +366,16 @@
     font-weight: 800;
 }
 
+.placement-manager-impact:empty {
+    min-height: 0;
+    padding: 0;
+    border: 0;
+}
+
+#placement-manager-overlay .placement-manager-footer {
+    justify-content: flex-end;
+}
+
 .placement-manager-footer > div {
     display: flex;
     gap: 8px;

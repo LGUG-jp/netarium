@@ -291,7 +291,41 @@ test('建物・フロア管理と既存ビュー所属のUI境界', async t => {
     });
     await t.test('未保存ビュー入力があればCRUDを送信せず、競合時も入力を保持する', async () => {
         manager.openViewManager(); await select('building:5');
+        const tooLong = '𠮷'.repeat(101);
+        const input = dom.get('hierarchy-name');
+        input.value = tooLong; await input.dispatch('input');
+        const beforeInvalid = requests.length;
+        await submit();
+        assert.equal(requests.length, beforeInvalid);
+        assert.equal(input.value, tooLong);
+        assert.equal(document.activeElement, input);
+        assert.match(dom.get(input.getAttribute('aria-describedby')).textContent, /100文字以内/);
+        const form = dom.get('building-hierarchy-form');
+        // 軽量DOMにないネイティブ検証を再現する。
+        form.checkValidity = () => !input.required || input.value !== '';
+        form.reportValidity = () => {
+            const valid = form.checkValidity();
+            if (!valid) input.focus();
+            return valid;
+        };
+        const frames = [];
+        const requestFrame = window.requestAnimationFrame;
+        window.requestAnimationFrame = callback => frames.push(callback);
+        try {
+            for (const value of [tooLong, '']) {
+                input.value = value; await input.dispatch('input');
+                dom.get('close-view-manager-btn').focus();
+                await decide(close, 'save');
+                for (const callback of frames.splice(0)) callback();
+                assert.equal(overlay().hidden, false);
+                assert.equal(document.activeElement, input, value ? '文字数超過' : '必須入力が空欄');
+                assert.equal(requests.length, beforeInvalid);
+            }
+        } finally {
+            window.requestAnimationFrame = requestFrame;
+        }
         const name = dom.get('hierarchy-name'); name.value = '変更後'; await name.dispatch('input');
+        assert.equal(dom.get('hierarchy-name-error').hidden, true);
         appState.viewManagerFormDirty = true;
         const count = requests.length;
         await dom.get('building-hierarchy-form').dispatch('submit'); await settle();

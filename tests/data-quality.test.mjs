@@ -1176,7 +1176,7 @@ test('同じ概要でも、別のビュー・旧接続・手動経路のカー�
     }
 });
 
-test('品質診断のTabと閉じた後のフォーカスを共通モーダルが扱う', async t => {
+test('品質診断は Tab を閉じ込め、Esc ではヘルプを先に閉じて段階ごとにフォーカスを戻す', async t => {
     const dom = prepareNavigation(true, 'templates/modals/data_quality.php');
     const previousFetch = globalThis.fetch;
     const previousResult = appState.dataQualityResult;
@@ -1187,6 +1187,10 @@ test('品質診断のTabと閉じた後のフォーカスを共通モーダル�
         appState.dataQualityResult = previousResult;
     });
     initModalFocusTrap();
+    document.readyState = 'loading';
+    const { registerStaticListeners } = await import('../public/js/main.js');
+    const { onKeyDown } = await import('../public/js/canvas/selection.js');
+    registerStaticListeners();
     const menu = dom.add('details', 'manage-quality-menu');
     menu.className = 'toolbar-menu';
     menu.open = true;
@@ -1204,7 +1208,18 @@ test('品質診断のTabと閉じた後のフォーカスを共通モーダル�
     assert.ok(document.activeElement === buttons[0], '末尾から先頭へ戻る');
     await dom.events.dispatch('keydown', { key: 'Tab', shiftKey: true });
     assert.ok(document.activeElement === buttons.at(-1), '先頭から末尾へ戻る');
-    closeDataQuality();
+    const helpTrigger = dom.get('data-quality-help-btn');
+    const help = dom.get('data-quality-help-popover');
+    const esc = () => onKeyDown({ key: 'Escape', target: document.activeElement, preventDefault() {}, stopImmediatePropagation() {} });
+    await helpTrigger.click();
+    assert.equal(help.hidden, false);
+    assert.equal(getTopModalContainer(), overlay);
+    await esc();
+    assert.equal(help.hidden, true);
+    assert.equal(overlay.hidden, false);
+    assert.equal(document.activeElement, helpTrigger);
+    await esc();
+    assert.equal(overlay.hidden, true);
     assert.equal(document.activeElement.id, summary.id);
 });
 
@@ -1334,6 +1349,16 @@ test('data-quality: 重要度チップ解除維持・非JSON401・閲覧者縮�
     openDataQuality();
     await new Promise(resolve => setTimeout(resolve, 10));
     assert.equal(authExpiredCalled, 1);
+
+    // 1b. HTTP 200 JSON の login_required: true でも handleAuthExpired を呼ぶ
+    closeDataQuality();
+    globalThis.fetch = async () => new Response(JSON.stringify({ ok: false, login_required: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' }
+    });
+    openDataQuality();
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(authExpiredCalled, 2);
 
     // 2. 重要度フィルタチップの削除でカテゴリフィルタ等を保持する
     appState.dataQualityResult = {

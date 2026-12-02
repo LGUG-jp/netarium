@@ -684,4 +684,26 @@ final class ConnectionSaveTest extends TestCase
             $this->assertSame(0, (int)$db->query('SELECT COUNT(*) FROM legacy_link_vlans')->fetchColumn());
         });
     }
+
+    public function testResolvePortAutoCreatedPortsRespectMaxDevicePortsLimit(): void
+    {
+        $this->isolated(function (TestHttpClient $client, PDO $db): void {
+            $beforePorts = (int)$db->query('SELECT COUNT(*) FROM device_ports')->fetchColumn();
+            $service = new \Netarium\Services\Topology\ConnectionSaveService($db);
+            try {
+                $service->save([
+                    'device_ports' => [],
+                    'links' => [[
+                        'operation' => 'create',
+                        'id' => 9001,
+                        'link' => ['from_id' => 1, 'to_id' => 2, 'from_port_name' => 'AutoP1', 'to_port_name' => 'AutoP2'],
+                    ]],
+                ], ['max_device_ports' => $beforePorts + 1, 'max_links' => 100]);
+                $this->fail('Auto-created ports exceeding max_device_ports must fail');
+            } catch (\Netarium\Core\ApiException $e) {
+                $this->assertSame(400, $e->getHttpStatus());
+            }
+            $this->assertSame($beforePorts, (int)$db->query('SELECT COUNT(*) FROM device_ports')->fetchColumn());
+        });
+    }
 }

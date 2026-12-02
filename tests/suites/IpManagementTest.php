@@ -819,6 +819,15 @@ class IpManagementTest extends TestCase
             $this->assertSame(array_replace($device['additional_ips'][0], ['segment_id' => $a]), $current['additional_ips'][0]);
             $this->assertSame($c, array_column($result['devices'], null, 'id')[$other['id']]['ip_segment_id']);
             $this->assertSame(3, count($result['ip_segments']));
+
+            $beforeControl = $this->load($client);
+            $client->postJson('/api.php?action=create_ip_network', [
+                'expected_revision' => $beforeControl['revision'],
+                'name' => "Space\xC2\x85Control",
+                'memo' => 'ok',
+                'ping_reachability' => 'unset',
+            ])->assertStatus(400);
+            $this->assertSame($beforeControl, $this->load($client));
         });
     }
 }

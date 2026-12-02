@@ -42,18 +42,8 @@
             <div class="floor-plan-toolbar-actions" role="group" aria-label="図面調整の操作">
                 <button id="floor-plan-reset-btn" type="button" class="btn btn-secondary btn-sm"
                     title="位置を原点、サイズを100%へ戻します。不透明度・角度・表示状態は保持します">位置・サイズをリセット</button>
-                <details class="floor-plan-toolbar-help">
-                    <summary class="btn btn-tertiary btn-sm">？使い方</summary>
-                    <div class="floor-plan-toolbar-help-content" id="floor-plan-editor-help">
-                        <p>図面本体をドラッグで移動、四隅で拡大縮小します。ホイールはCanvasのズームです。</p>
-                        <p>図面にフォーカスして矢印キーで移動（Shiftで10倍）。四隅にフォーカスして上/右で拡大、下/左で縮小（1%、Shiftで10%）できます。</p>
-                        <p>図面のサイズは5〜200%、不透明度は10%（薄い）〜100%（不透明）です。確定操作ごとに自動保存します。</p>
-                        <p>不透明度はスライダーまたは10〜100の整数で指定します。角度は中心を軸に-180〜180度、小数第1位まで指定できます。左右のボタンは0.1度ずつ回転します。0を入力すると角度だけを戻せます。</p>
-                        <p>不透明度と角度の数値入力はプレビューし、Enterまたは欄からフォーカスを外すと自動保存します。不正な値は保存しません。競合・認証失効や画面切替では未確定の入力を破棄します。不透明度のスライダーを動かすと数値欄の入力を置き換えます。</p>
-                        <p>Escは操作中の移動・リサイズだけを取り消します。操作中でなければ調整を終了します。「完了」でも終了します。確定済みの変更は戻しません。</p>
-                        <p>保存失敗はフッターで確認し、「保存」で再試行できます。未確認の保存は「保存状態を確認」、競合はビュー管理の再読込を使います。</p>
-                    </div>
-                </details>
+                <button id="floor-plan-help-btn" type="button" class="btn btn-tertiary btn-sm"
+                    aria-label="図面調整の使い方" aria-expanded="false" aria-controls="floor-plan-help-popover">？使い方</button>
                 <button id="floor-plan-finish-btn" type="button" class="btn btn-primary btn-sm"
                     >完了</button>
             </div>
@@ -94,7 +84,7 @@
                     </div>
                 </div>
             </div>
-            <label class="canvas-note-toolbar-field" for="note-opacity">透明度
+            <label class="canvas-note-toolbar-field" for="note-opacity">不透明度
                 <input id="note-opacity" type="range" min="20" max="100" step="1" value="85"
                     aria-describedby="note-opacity-value">
                 <output id="note-opacity-value" for="note-opacity">85%</output>
@@ -130,22 +120,36 @@
         </div>
     </div>
 
-    <div id="link-route-help-overlay" class="placement-manager-overlay" hidden>
-        <section id="link-route-help-dialog" class="placement-manager-dialog link-route-help-dialog"
-            role="dialog" aria-modal="true" aria-labelledby="link-route-help-title" tabindex="-1">
-            <header class="placement-manager-header">
-                <h2 id="link-route-help-title">経路調整の使い方</h2>
-                <button id="link-route-help-close-btn" type="button" class="modal-close-btn"
-                    aria-label="閉じる">×</button>
-            </header>
-            <div class="link-route-help-content">
-                <p id="link-route-help">接続線の区間を選んでドラッグすると、線の位置を動かせます（水平区間は上下、垂直区間は左右）。</p>
-                <ul>
-                    <li>矢印キーでも移動できます（Shift＋矢印キーで大きく移動）。</li>
-                    <li>選んだ区間に「折れを追加」「折れを削除」で曲がりを増減できます（最大8点）。</li>
-                    <li>変更はその場で自動保存されます。「完了」または Esc で調整を終了します。</li>
-                    <li>手動の調整をすべて元に戻す場合は、右パネルの「自動経路」を押します。</li>
-                </ul>
-            </div>
-        </section>
-    </div>
+    <section id="floor-plan-help-popover" class="help-popover help-popover-wide" role="dialog" aria-labelledby="floor-plan-help-title" hidden>
+        <header class="help-popover-header">
+            <h2 id="floor-plan-help-title">図面調整の使い方</h2>
+            <button type="button" class="modal-close-btn" aria-label="閉じる">×</button>
+        </header>
+        <div class="help-popover-content" tabindex="0">
+            <ul id="floor-plan-editor-help">
+                <li><strong>移動：</strong>図面をドラッグ。図面にフォーカスして矢印キーでも移動（Shift で 10 倍）。</li>
+                <li><strong>拡大・縮小（5〜200%）：</strong>四隅をドラッグ。四隅にフォーカスして上／右で拡大、下／左で縮小（1%、Shift で 10%）。ホイールはキャンバス全体のズーム。</li>
+                <li><strong>不透明度・回転：</strong>不透明度は 10〜100%（整数）。スライダー操作は数値欄の入力を置き換えます。回転は −180〜180 度（小数第 1 位まで）。ボタンは 0.1 度刻みで、0 で角度だけを戻します。</li>
+                <li><strong>自動保存：</strong>操作の確定時に保存。数値は Enter または入力欄から離れると確定し、不正な値は保存しません。競合・認証失効・画面切替では未確定の入力を破棄します。</li>
+                <li><strong>終了：</strong>「完了」またはヘルプを閉じて Esc。移動・拡大縮小の途中では、その操作だけを取り消します。確定済みの変更は戻しません。</li>
+                <li><strong>保存できないとき：</strong>フッターで状態を確認します。失敗は「保存」、未確認は「保存状態を確認」、競合はビュー管理で対象ビューを再読込します。</li>
+                <li><a href="help-views.html#floor-plans" target="_blank" rel="noopener">利用ガイド：フロア図面（別タブ）</a></li>
+            </ul>
+        </div>
+    </section>
+
+    <section id="link-route-help-popover" class="help-popover" role="dialog" aria-labelledby="link-route-help-title" hidden>
+        <header class="help-popover-header">
+            <h2 id="link-route-help-title">経路調整の使い方</h2>
+            <button type="button" class="modal-close-btn" aria-label="閉じる">×</button>
+        </header>
+        <div class="help-popover-content" tabindex="0">
+            <ul>
+                <li id="link-route-help">ドラッグで移動。水平区間は上下、垂直区間は左右に動かせます。</li>
+                <li>矢印キーでも移動できます（Shift＋矢印キーで大きく移動）。</li>
+                <li>「折れを追加」「折れを削除」で曲がりを増減（最大 8 点）。</li>
+                <li>変更は自動保存。「完了」またはヘルプを閉じた状態で Esc を押すと調整を終了。</li>
+                <li>手動調整をすべて戻すには、右パネルの「自動経路」を選択。</li>
+            </ul>
+        </div>
+    </section>

@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Netarium\Services\Backup;
 
 use Netarium\Core\ApiException;
+use Netarium\Core\AuditLog;
 use Netarium\Core\OperationGate;
 
 /** 復元領域の利用・回収・容量判定は、同じ排他ロックの保持中だけ行う。 */
@@ -29,7 +30,12 @@ final class RestoreWorkspace
                 throw new ApiException('復元作業領域の保持上限設定が不正です', 500);
             }
         }
-        $this->gate = new OperationGate($this->root . DIRECTORY_SEPARATOR . '.workspace.lock');
+        $lockPath = $this->root . DIRECTORY_SEPARATOR . '.workspace.lock';
+        clearstatcache(true);
+        if (AuditLog::containsSymlinkInPath($lockPath)) {
+            throw new ApiException('復元作業領域やロックパスにリンクは指定できません', 503);
+        }
+        $this->gate = new OperationGate($lockPath);
         $this->gate->acquireExclusive('現在、復元プレビュー・復元・一時領域の清掃を実行中です。完了後に再度実行してください');
     }
 
@@ -40,7 +46,7 @@ final class RestoreWorkspace
 
     private function entries(): array
     {
-        clearstatcache();
+        clearstatcache(true);
         $names = @scandir($this->root);
         if ($names === false) {
             throw new ApiException('復元作業領域を点検できません', 503);
@@ -52,7 +58,7 @@ final class RestoreWorkspace
     {
         foreach (['workspace.json', 'preview.json'] as $name) {
             $path = $directory . DIRECTORY_SEPARATOR . $name;
-            if (!is_file($path) || is_link($path)) {
+            if (AuditLog::isLinkEntry($path) || !is_file($path)) {
                 continue;
             }
             $json = @file_get_contents($path);
@@ -68,7 +74,7 @@ final class RestoreWorkspace
     private function bytes(string $path): int
     {
         // 保存先のACL外へ追跡しない。計量不能時は新規受付を停止する。
-        if (is_link($path)) {
+        if (AuditLog::isLinkEntry($path)) {
             throw new ApiException('復元作業領域に計量できない項目があります。管理者に連絡してください', 503);
         }
         if (!is_dir($path)) {
@@ -93,7 +99,10 @@ final class RestoreWorkspace
 
     private function remove(string $path): bool
     {
-        if (is_link($path) || !is_dir($path)) {
+        if (AuditLog::isLinkEntry($path)) {
+            return is_link($path) && @unlink($path);
+        }
+        if (!is_dir($path)) {
             return @unlink($path);
         }
         $names = @scandir($path);
@@ -116,7 +125,7 @@ final class RestoreWorkspace
         $failed = 0;
         foreach ($this->entries() as $name) {
             $path = $this->root . DIRECTORY_SEPARATOR . $name;
-            if (preg_match('/\A[a-f0-9]{64}\z/', $name) !== 1 || is_link($path) || !is_dir($path)) {
+            if (preg_match('/\A[a-f0-9]{64}\z/', $name) !== 1 || AuditLog::isLinkEntry($path) || !is_dir($path)) {
                 continue;
             }
             $meta = $this->metadata($path);

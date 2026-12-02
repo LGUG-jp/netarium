@@ -2,7 +2,7 @@ import { appState, getCurrentPlacements, getDeviceById, resetLinkCreationState }
 import { DEVICE_TYPES } from '../core/constants.js';
 import {
     endLinkMode, canEditLinkCreation, getLinkCreationTarget,
-    getExistingLinkCreationConnections, cancelLinkCreationTarget, chooseLinkCreationTarget, submitLinkCreationTarget
+    getExistingLinkCreationConnections, requiresLinkCreationPort, cancelLinkCreationTarget, chooseLinkCreationTarget, submitLinkCreationTarget
 } from '../core/link-mode.js';
 import { eventBus } from '../core/event-bus.js';
 import { render } from '../canvas/renderer.js';
@@ -14,6 +14,7 @@ import { viewHierarchyPath } from '../core/building-hierarchy.js';
 import { buildViewOptionLabel } from '../core/view-format.js';
 import { describeLinkPorts, formatLinkEndpoint, openLinkPanel } from './property-panel.js';
 import { mappedResourceId } from '../core/resource-save.js';
+import { closeHelpPopover, toggleHelpPopover } from './help-popover.js';
 
 const el = id => document.getElementById(id);
 let displayedSourceId = null;
@@ -28,6 +29,7 @@ export function initWiringControls() {
     if (!list || initializedListButtons.has(list)) return;
     initializedListButtons.add(list);
     list.addEventListener('click', () => openWorkspaceNavigation({ tab: 'links', reviewLegacy: Boolean(appState.legacyLinkCreation) }));
+    el('wiring-help')?.addEventListener('click', event => toggleHelpPopover(event.currentTarget));
     el('wiring-target-query')?.addEventListener('input', renderTargetSearch);
     el('wiring-target-device')?.addEventListener('change', syncChooseButton);
     el('wiring-target-choose')?.addEventListener('click', () => {
@@ -186,6 +188,7 @@ function renderTargetForm(source, target = null) {
     search.hidden = !source || Boolean(target);
     form.hidden = !target;
     if (displayedSourceId !== sourceId || displayedTargetId !== targetId) {
+        closeHelpPopover({ triggerId: 'wiring-help' });
         if (displayedSourceId !== sourceId) {
             el('wiring-target-query').value = '';
             displayedOptions = '';
@@ -201,9 +204,17 @@ function renderTargetForm(source, target = null) {
         return;
     }
     el('wiring-target-name').textContent = target.name || `機器 #${target.id}`;
-    const existing = getExistingLinkCreationConnections().map(link => [link.id, describeLinkPorts(link, sourceId)]);
+    const connections = getExistingLinkCreationConnections();
+    const existing = connections.map(link => [link.id, describeLinkPorts(link, sourceId)]);
     el('wiring-existing').hidden = !existing.length;
     el('wiring-target-ports').hidden = !legacy && !existing.length;
+    const portRequirement = el('wiring-port-requirement');
+    portRequirement.hidden = !requiresLinkCreationPort(connections);
+    for (const id of ['wiring-from-port', 'wiring-to-port']) {
+        const input = el(id);
+        if (portRequirement.hidden) input.removeAttribute('aria-describedby');
+        else input.setAttribute('aria-describedby', portRequirement.id);
+    }
     const legacyPorts = el('wiring-legacy-ports');
     legacyPorts.hidden = !legacy;
     if (legacy) {
@@ -242,6 +253,7 @@ export function renderWiringControls() {
     panel.hidden = !appState.linkMode;
     document.getElementById('linkBtn')?.setAttribute('aria-expanded', String(!panel.hidden));
     if (panel.hidden) {
+        closeHelpPopover({ triggerId: 'wiring-help' });
         renderTargetForm(null);
         return;
     }

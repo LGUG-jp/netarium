@@ -103,6 +103,7 @@ test('ビュー限定台帳は配置IDを使い、既存台帳の操作と条件
         }
     }
     for (const id of ['ledger-active-filters', 'ledger-active-filter-list', 'ledger-count', 'ledger-selection-summary']) add('div', id, overlay);
+    const expiryNote = add('p', 'ledger-maintenance-expiry-note', overlay);
     for (const id of ['ledger-filter-reset-btn', 'ledger-bulk-edit-btn', 'ledger-save-btn', 'ledger-ping-btn', 'ledger-clear-selection-btn']) add('button', id, overlay);
     for (const id of ['ledger-device-sheet-overlay', 'ledger-sheet-body', 'ledger-sheet-title', 'ledger-bulk-edit-overlay', 'ledger-bulk-edit-body', 'ledger-bulk-edit-fields', 'ledger-bulk-edit-title', 'ledger-bulk-edit-count', 'ledger-bulk-edit-form', 'ledger-bulk-edit-confirm', 'ledger-bulk-edit-preview', 'ledger-bulk-edit-warning', 'ledger-bulk-edit-error', 'status-toast-message']) add('div', id);
     for (const id of ['ledger-sheet-save-btn', 'ledger-sheet-prev-btn', 'ledger-sheet-next-btn', 'ledger-bulk-edit-next', 'ledger-bulk-edit-apply']) add('button', id);
@@ -357,9 +358,12 @@ test('ビュー限定台帳は配置IDを使い、既存台帳の操作と条件
     await t.test('期限カードだけ保守列を一時表示し、解除・閉じる・通常入口では保存済み列に戻る', () => withExpiryReference(async () => {
         seedExpiry();
         storage.set(ledger.LEDGER_COLUMN_PRESET_KEY, 'asset');
+        ledger.openLedger();
+        assert.equal(expiryNote.hidden, true);
         ledger.openDashboardLedger({ maintenanceExpiry: ['expired', 'within1Year'] });
         assert.equal(ledger.getActiveLedgerPreset(), 'maintenance');
         assert.equal(presetSelect.value, 'maintenance');
+        assert.equal(expiryNote.hidden, false);
         assert.equal(storage.get(ledger.LEDGER_COLUMN_PRESET_KEY), 'asset');
         assert.deepEqual(presetWrites, []);
         await removeChip('maintenanceExpiry', 'expired');
@@ -367,6 +371,7 @@ test('ビュー限定台帳は配置IDを使い、既存台帳の操作と条件
         await removeChip('maintenanceExpiry', 'within1Year');
         assert.equal(ledger.getActiveLedgerPreset(), 'asset');
         assert.equal(presetSelect.value, 'asset');
+        assert.equal(expiryNote.hidden, true);
         ledger.openDashboardLedger({ maintenanceExpiry: 'expired' });
         ledger.resetLedgerFilters();
         assert.equal(ledger.getActiveLedgerPreset(), 'asset');
@@ -377,6 +382,7 @@ test('ビュー限定台帳は配置IDを使い、既存台帳の操作と条件
         ledger.openLedger();
         assert.equal(ledger.getActiveLedgerPreset(), 'asset');
         assert.deepEqual(ledger.getLedgerFilterValues().maintenanceExpiry, ['expired']);
+        assert.equal(expiryNote.hidden, false, '保守列がなくても期限で絞り込むときは説明を残す');
         ledger.openDashboardLedger({ maintenanceExpiry: 'expired' });
         ledger.openLedgerWithFilters({ viewId: 7 });
         assert.equal(ledger.getActiveLedgerPreset(), 'asset');
@@ -844,6 +850,7 @@ test('ビュー限定台帳は配置IDを使い、既存台帳の操作と条件
         appState.views.push({ id: 11, name: 'ラックA', view_type: 'rack', floor_id: 21 });
         appState.rackSettings = [{ view_id: 11, total_u: 8, location: 'ラック場所' }];
         appState.rackMounts = [{ device_id: 50, view_id: 11, face: 'rear', start_u: 2, height_u: 2, width_slot: 'right' }];
+        resetResourceBaseline(appState);
         const originalDevice = structuredClone(appState.devices.find(device => device.id === 50));
         ledger.openLedgerWithFilters({ placement: 'unplaced' });
         assert.deepEqual(visibleIds(), []);
@@ -855,14 +862,10 @@ test('ビュー限定台帳は配置IDを使い、既存台帳の操作と条件
         assert.ok(pill.textContent.includes('2〜3U'));
         assert.ok(pill.title.includes('ラック場所'));
         const search = await import('../public/js/modals/device-search-modal.js');
-        const found = [];
-        const stop = eventBus.on('rack:show-device', destination => found.push(destination));
-        try {
-            search.selectDeviceSearchResult(50);
-            assert.deepEqual(found, [{ deviceId: 50, viewId: 11 }]);
-            const result = search.createDeviceSearchResult(appState.devices.find(device => device.id === 50), 0);
-            assert.ok(result.querySelector('.device-search-result-detail').textContent.includes('1ビューに配置'));
-        } finally { stop(); }
+        await search.selectDeviceSearchResult(50);
+        assert.equal(appState.currentViewId, 11);
+        const result = search.createDeviceSearchResult(appState.devices.find(device => device.id === 50), 0);
+        assert.ok(result.querySelector('.device-search-result-detail').textContent.includes('1ビューに配置'));
         assert.deepEqual(appState.devices.find(device => device.id === 50), originalDevice);
         await ledger.closeLedgerDetailPane();
     });

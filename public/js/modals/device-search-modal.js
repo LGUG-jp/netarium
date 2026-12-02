@@ -26,6 +26,7 @@ import {
     showToast
 } from '../ui/toast.js';
 import {
+    getTopModalContainer,
     registerModalClose,
     registerModalOpen
 } from '../core/modal-focus.js';
@@ -35,6 +36,7 @@ import {
 import {
     showDeviceInPlacement
 } from '../canvas/renderer.js';
+import { showRackDevice } from '../canvas/rack-view.js';
 import {
     openLedgerForSearchedDevice
 } from './ledger-modal.js';
@@ -50,10 +52,9 @@ function destinationsFor(deviceId) {
 
 function showDestination(device, destination) {
     if (destination.kind === 'rack') {
-        eventBus.emit('rack:show-device', { deviceId: Number(device.id), viewId: Number(destination.view.id) });
-    } else {
-        showDeviceInPlacement(device, destination.placement);
+        return showRackDevice({ deviceId: Number(device.id), viewId: Number(destination.view.id) });
     }
+    return showDeviceInPlacement(device, destination.placement);
 }
 
 eventBus.on('resources:ids-remapped', maps => {
@@ -719,7 +720,7 @@ export function selectDeviceSearchResult(
      * 配置先が1件だけの場合は、
      * そのビューで対象機器を表示する。
      */
-    showDestination(
+    return showDestination(
         device,
         devicePlacements[0]
     );
@@ -798,19 +799,24 @@ export function openDeviceSearchViewSelector(
 
             button.addEventListener(
                 'click',
-                () => {
+                async () => {
                     const selectedDevice =
                         getDeviceById(
                             deviceSearchViewDeviceId
                         );
 
-                    closeDeviceSearchViewSelector();
-
                     if (!selectedDevice) {
+                        closeDeviceSearchViewSelector();
                         return;
                     }
 
-                    showDestination(selectedDevice, item);
+                    closeDeviceSearchViewSelector({ restoreFocus: false });
+                    const shown = await showDestination(selectedDevice, item);
+                    if (shown && item.kind === 'rack') return;
+                    const active = document.activeElement;
+                    if (getTopModalContainer() || (active !== document.body && !overlay.contains(active))) return;
+                    const target = shown && appState.deviceLayer?.querySelector(`[data-placement-id="${item.placement.id}"]`);
+                    (target || document.getElementById('device-search-input'))?.focus({ preventScroll: true });
                 }
             );
 
@@ -819,11 +825,14 @@ export function openDeviceSearchViewSelector(
 
     overlay.hidden = false;
 
-    registerModalOpen('device_search', overlay, undefined, { onClose: closeDeviceSearchViewSelector });
+    registerModalOpen('device_search', overlay, undefined, {
+        onClose: closeDeviceSearchViewSelector,
+        restoreFocusTo: () => document.getElementById('device-search-input')
+    });
 }
 
 
-export function closeDeviceSearchViewSelector() {
+export function closeDeviceSearchViewSelector({ restoreFocus = true } = {}) {
     const overlay =
         document.getElementById(
             'device-search-view-overlay'
@@ -833,7 +842,7 @@ export function closeDeviceSearchViewSelector() {
         overlay.hidden = true;
     }
 
-    registerModalClose('device_search');
+    registerModalClose('device_search', { restoreFocus });
     deviceSearchViewDeviceId = null;
 }
 

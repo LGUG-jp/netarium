@@ -8,6 +8,7 @@ if (PHP_SAPI !== 'cli') {
 
 require_once dirname(__DIR__) . '/bootstrap.php';
 
+use Netarium\Core\AuditLog;
 use Netarium\Core\Config;
 use Netarium\Services\Backup\RestoreWorkspace;
 
@@ -15,11 +16,38 @@ $workspace = null;
 $operationGate = null;
 try {
     $config = Config::create();
-    $options = getopt('', ['storage-dir:']);
-    if (isset($options['storage-dir']) && is_string($options['storage-dir']) && trim($options['storage-dir']) !== '') {
-        $storageDir = rtrim(trim($options['storage-dir']), '\\/');
-        $config['backup_restore_directory'] = $storageDir . DIRECTORY_SEPARATOR . 'temp' . DIRECTORY_SEPARATOR . 'backup-restore';
-        $config['operation_lock_file'] = $storageDir . DIRECTORY_SEPARATOR . 'temp' . DIRECTORY_SEPARATOR . 'operation.lock';
+    $options = getopt('', ['storage-dir:'], $argumentEnd);
+    $storageDir = $options['storage-dir'] ?? ($argc === 1 ? $config['storage_dir'] : null);
+    if (!is_string($storageDir) || $argumentEnd !== $argc) {
+        throw new RuntimeException('--storage-dir は絶対パスで1件指定してください。');
+    }
+    $windows = PHP_OS_FAMILY === 'Windows';
+    $path = $windows ? str_replace('\\', '/', trim($storageDir)) : trim($storageDir);
+    $prefix = $windows ? '~\A(?:[A-Za-z]:/|//[^./:?*<>|"]+[^/:?*<>|"]*/[^./:?*<>|"]+[^/:?*<>|"]*/)~' : '~\A/+~';
+    if (!preg_match($prefix, $path, $match)) {
+        throw new RuntimeException('--storage-dir はルート以外の絶対パスで指定してください。');
+    }
+    $segments = [];
+    foreach (explode('/', substr($path, strlen($match[0]))) as $segment) {
+        if ($segment === '' || $segment === '.') {
+            continue;
+        }
+        if ($segment === '..' || ($windows && preg_match('~[. ]\z|[:?*<>|"]~', $segment))) {
+            throw new RuntimeException('--storage-dir にトラバーサルや無効なパス要素は指定できません。');
+        }
+        $segments[] = $segment;
+    }
+    if ($segments === []) {
+        throw new RuntimeException('--storage-dir にルートディレクトリは指定できません。');
+    }
+    $storageDir = $match[0] . implode('/', $segments);
+    $config['backup_restore_directory'] = $storageDir . '/temp/backup-restore';
+    $config['operation_lock_file'] = $storageDir . '/temp/operation.lock';
+    if (
+        AuditLog::containsSymlinkInPath($config['backup_restore_directory'] . '/.workspace.lock') ||
+        AuditLog::containsSymlinkInPath($config['operation_lock_file'])
+    ) {
+        throw new RuntimeException('復元作業領域やロックパスにリンクは指定できません。');
     }
     $operationGate = new \Netarium\Core\OperationGate((string)$config['operation_lock_file']);
     $operationGate->acquireShared();

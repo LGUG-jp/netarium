@@ -18,15 +18,17 @@ class Database
         $dir = dirname($dbFile);
 
         if (!is_dir($dir)) {
+            error_log('[Netarium DB] Missing database directory: ' . $dir);
             throw new ApiException(
-                'DB保存先ディレクトリが存在しません: ' . $dir,
+                'DB保存先ディレクトリが存在しません',
                 500
             );
         }
 
         if (!is_writable($dir)) {
+            error_log('[Netarium DB] Database directory is not writable: ' . $dir);
             throw new ApiException(
-                'DB保存先ディレクトリに書き込み権限がありません: ' . $dir,
+                'DB保存先ディレクトリに書き込み権限がありません',
                 500
             );
         }

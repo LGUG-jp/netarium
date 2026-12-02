@@ -93,6 +93,22 @@ test('公開成果物は両リポジトリ名の内部リンク・生URL・自�
         '# Third-party notices\n\nSynthetic attribution fixture.\n');
 });
 
+test('開発用デザインカタログと案内を公開せず、両文書の通常リンクは保持する', t => {
+    const catalog = 'docs/design/design-system.html';
+    const { output, result } = snapshotFixture(t, '# Fixture\n', {
+        [catalog]: '<!doctype html><title>Design catalog</title>\n',
+        'docs/README.md': '# 文書案内\n\n- [デザインガイドライン](design-guidelines.md)\n- [デザインカタログ](design/design-system.html): 開発用\n',
+        'docs/design-guidelines.md': '# デザインガイドライン\n\n- [設計の基本方針](#設計の基本方針)\n- [デザインカタログ](design/design-system.html)（開発用）\n\n## 設計の基本方針\n'
+    });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.ok(!fs.existsSync(path.join(output, catalog)));
+    const index = fs.readFileSync(path.join(output, 'docs/README.md'), 'utf8');
+    const guidelines = fs.readFileSync(path.join(output, 'docs/design-guidelines.md'), 'utf8');
+    assert.match(index, /\[デザインガイドライン\]\(design-guidelines\.md\)/);
+    assert.match(guidelines, /\[設計の基本方針\]\(#設計の基本方針\)/);
+    assert.doesNotMatch(index + guidelines, /デザインカタログ|design-system\.html/);
+});
+
 test('公開タグの照合用 SHA はテストガイドだけに残し、未知の SHA は除く', t => {
     const publicTagShas = ['6802576c3e54ffc82aae6f2b88a0c81ba72e120e', 'c7638baa9abf384d628579790ffdca1c969db361'];
     const pins = publicTagShas.map(sha => `Sha = '${sha}'`).join('\n');
@@ -173,8 +189,8 @@ test('配備PowerShellスクリプトに非ASCII文字やBOMが含まれる場�
 });
 
 test('release専用ツールとworkflowを除外し、manifest-dirを公開候補から分離する', t => {
-    const excluded = ['scripts/release-sync.mjs', 'scripts/release-control.mjs', 'tests/release-sync.test.mjs', 'tests/release-control.test.mjs',
-        '.github/workflows/release-candidate.yml', '.github/workflows/release-publish.yml', 'docs/repository-rules.md'];
+    const excluded = ['AGENTS.md', 'docs/release.md', 'scripts/release-sync.mjs', 'scripts/release-control.mjs', 'tests/release-sync.test.mjs', 'tests/release-control.test.mjs',
+        '.github/workflows/release-candidate.yml', '.github/workflows/release-publish.yml', 'docs/repository-rules.md', '.gitleaksignore'];
     const { output, result, repo, manifestDir } = snapshotFixture(t, '# Public fixture\n', Object.fromEntries(excluded.map(name => [name, 'Private release implementation\n'])), { separateManifest: true });
     assert.equal(result.status, 0, result.stdout + result.stderr);
     for (const name of excluded) assert.ok(!fs.existsSync(path.join(output, name)), name);
@@ -186,7 +202,7 @@ test('release専用ツールとworkflowを除外し、manifest-dirを公開候�
 test('Public finalizeの実装・workflow・テストはexport後も残り、非公開release toolingは除外される', t => {
     const included = ['scripts/release-finalize.mjs', '.github/workflows/release-finalize.yml', 'tests/release-finalize.test.mjs',
         '.github/workflows/php-syntax-check.yml'];
-    const excluded = ['scripts/release-sync.mjs', 'scripts/release-control.mjs', 'tests/release-sync.test.mjs', 'tests/release-control.test.mjs',
+    const excluded = ['AGENTS.md', 'docs/release.md', 'scripts/release-sync.mjs', 'scripts/release-control.mjs', 'tests/release-sync.test.mjs', 'tests/release-control.test.mjs',
         '.github/workflows/release-candidate.yml', '.github/workflows/release-publish.yml', 'docs/repository-rules.md'];
     const files = Object.fromEntries([
         ...included.map(name => [name, fs.readFileSync(new URL('../' + name, import.meta.url), 'utf8')]),
@@ -266,4 +282,20 @@ test('Docker配備資材（Dockerfile, compose.yaml, compose.image.yaml, .docker
     assert.ok(fs.existsSync(path.join(output, '.dockerignore')));
     assert.ok(fs.existsSync(path.join(output, 'docker/apache.conf')));
     assert.ok(fs.existsSync(path.join(output, 'docker/php.ini')));
+});
+
+test('docs の多段サブドメイン内部 URL は禁止し、許可済みの例示 URL のみ保持する', t => {
+    const allowedUrl = ['https://', 'netarium', '.example', '.local/'].join('');
+    const leakedUrl = ['https://', 'app.', 'city', '.local/admin'].join('');
+    const allowed = snapshotFixture(t, '# Doc fixture\n', {
+        'docs/guide.md': `# Doc example\n\n${allowedUrl}\n`
+    });
+    assert.equal(allowed.result.status, 0, allowed.result.stderr);
+
+    const leaked = snapshotFixture(t, '# Doc fixture\n', {
+        'docs/guide.md': `# Leaked internal doc\n\n${leakedUrl}\n`
+    });
+    assert.notEqual(leaked.result.status, 0);
+    assert.match(leaked.result.stderr, /秘密情報パターン/);
+    assert.ok(!fs.existsSync(leaked.output));
 });

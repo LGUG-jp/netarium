@@ -1,0 +1,87 @@
+.help-popover {
+    position: fixed;
+    inset: 0 auto auto 0;
+    margin: 0;
+    display: flex;
+    flex-direction: column;
+    width: min(360px, calc(100vw - 24px));
+    max-width: calc(100% - 24px);
+    overflow: visible;
+    padding: var(--space-3);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-md);
+    background: var(--bg-panel);
+    box-shadow: var(--shadow-md);
+    color: var(--text-main);
+    font-size: 13px;
+    line-height: 1.5;
+    text-align: left;
+    white-space: normal;
+    z-index: 2200;
+}
+
+.help-popover-wide {
+    width: min(450px, calc(100vw - 24px));
+}
+
+.help-popover-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    margin-bottom: var(--space-2);
+}
+
+section.help-popover > .help-popover-header > h2 {
+    margin: 0;
+    font-size: 14px;
+}
+
+.help-popover-content {
+    min-height: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+    overflow-wrap: anywhere;
+}
+
+.help-popover-content:focus-visible {
+    outline-offset: -2px !important;
+}
+
+.help-popover-content :is(ol, ul) {
+    margin: 0;
+    padding-inline-start: 1.3em;
+}
+
+.help-popover-content li + li,
+.help-popover-content ol + ul {
+    margin-top: var(--space-1);
+}
+
+.help-popover::before {
+    position: absolute;
+    width: 10px;
+    height: 10px;
+    content: "";
+    background: var(--bg-panel);
+    border: solid var(--border-strong);
+    border-width: 0 1px 1px 0;
+    pointer-events: none;
+}
+
+.help-popover[data-side="left"]::before,
+.help-popover[data-side="right"]::before {
+    top: var(--help-arrow-offset);
+    translate: 0 -50%;
+}
+
+.help-popover[data-side="top"]::before,
+.help-popover[data-side="bottom"]::before {
+    left: var(--help-arrow-offset);
+    translate: -50% 0;
+}
+
+.help-popover[data-side="left"]::before { right: -6px; rotate: -45deg; }
+.help-popover[data-side="right"]::before { left: -6px; rotate: 135deg; }
+.help-popover[data-side="top"]::before { bottom: -6px; rotate: 45deg; }
+.help-popover[data-side="bottom"]::before { top: -6px; rotate: -135deg; }

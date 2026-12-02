@@ -233,6 +233,34 @@ const assertEnded = () => {
 };
 const assertClientOnly = payload => assert.doesNotMatch(JSON.stringify(payload), /"linkSource(?:Id|Fixed|Connected)"/);
 
+test('配置ヘルプを閉じても配置待ちを保持し、ビュー切替やモード終了でヘルプを残さない', async () => {
+    await placement.enterPlacementMode({ initialDeviceIds: [4] });
+    const opener = dom.get('placement-help-btn');
+    const help = dom.get('placement-help-popover');
+    const palette = dom.get('palette-place-panel');
+    const placements = structuredClone(appState.placements);
+    const esc = () => onKeyDown({ key: 'Escape', target: document.activeElement, preventDefault() {}, stopImmediatePropagation() {} });
+
+    await opener.click();
+    assert.equal(help.hidden, false);
+    await esc();
+    assert.equal(help.hidden, true);
+    assert.equal(palette.hidden, false);
+    assert.equal(document.activeElement, opener);
+    assert.deepEqual(placement.getPlacementState().queue.map(device => device.id), [4]);
+    assert.deepEqual(appState.placements, placements);
+
+    await opener.click();
+    await manager.switchView(20);
+    assert.equal(help.hidden, true);
+    assert.equal(palette.hidden, false);
+    await opener.click();
+    await dom.get('exit-placement-mode-btn').click();
+    assert.equal(help.hidden, true);
+    assert.equal(palette.hidden, true);
+    assert.deepEqual(requests, []);
+});
+
 // 文言そのものではなく、作成前後の案内・選択・保存の変化を観察する。
 test('開始は一覧を閉じて補助パネルを開き、固定OFFでは1本ごとに接続元を選び直す', async () => {
     navigation.openWorkspaceNavigation();
@@ -244,7 +272,7 @@ test('開始は一覧を閉じて補助パネルを開き、固定OFFでは1本�
     const before = instruction();
     assert.equal(dom.get('wiring-source-fixed').checked, false);
     assert.equal(dom.get('wiring-target-search').hidden, true);
-    const help = panel().querySelector('a');
+    const help = dom.get('wiring-help-popover').querySelector('a');
     assert.match(help.getAttribute('href'), /help-canvas\.html#connections$/);
     assert.equal(help.getAttribute('target'), '_blank');
     const source = sourceElement(1);
@@ -418,7 +446,7 @@ test('ヘッダーの補助導線は未選択時も操作でき、本文に混�
     assert.equal(content.contains(list), false);
     assert.equal(content.contains(help), false);
     assert.equal(list.getAttribute('aria-label'), '接続一覧を開く');
-    assert.equal(help.getAttribute('aria-label'), '接続の使い方（別タブで開く）');
+    assert.equal(help.getAttribute('aria-label'), '接続モードの使い方');
     help.focus();
     appState.devices[0].name = '合成機器_' + '長い名称'.repeat(12);
     await clickDevice(1);
@@ -430,6 +458,42 @@ test('ヘッダーの補助導線は未選択時も操作でき、本文に混�
     await list.dispatch('click');
     assertEnded();
     assert.equal(dom.get('workspace-nav-tab-links').getAttribute('aria-selected'), 'true');
+});
+
+test('接続ヘルプは操作中の入力を保ち、端点の変更・ビュー切替で閉じる', async () => {
+    const trigger = dom.get('wiring-help');
+    const help = dom.get('wiring-help-popover');
+    const openHelp = async () => {
+        await trigger.dispatch('click');
+        assert.equal(help.hidden, false);
+        assert.equal(trigger.getAttribute('aria-expanded'), 'true');
+    };
+    const assertHelpClosed = () => {
+        assert.equal(help.hidden, true);
+        assert.equal(trigger.getAttribute('aria-expanded'), 'false');
+    };
+    await start();
+    await openHelp();
+    await clickDevice(1);
+    assertHelpClosed();
+
+    const search = dom.get('wiring-target-query');
+    search.value = '別ビュー';
+    await search.dispatch('input');
+    dom.get('wiring-target-device').value = '4';
+    await openHelp();
+    assert.equal(appState.linkSourceId, 1);
+    assert.equal(search.value, '別ビュー');
+    assert.equal(dom.get('wiring-target-device').value, '4');
+    await dom.get('wiring-target-choose').dispatch('click');
+    assertHelpClosed();
+
+    await openHelp();
+    assert.equal(appState.linkTargetId, 4);
+    assert.equal(requests.length, 0);
+    await manager.switchView(20);
+    assertEnded();
+    assertHelpClosed();
 });
 
 test('接続元は種別アイコンと名前・IPを表示し、IPなしでは空行を残さない', async () => {
@@ -524,6 +588,11 @@ test('既存ペアは接続を自動追加せず、既存明細を開くかポ�
     assert.equal(existing.open, false);
     assert.equal(dom.get('wiring-existing-message').textContent, '既存接続 1件・詳細');
     assert.equal(dom.get('wiring-target-ports').hidden, false);
+    const requirement = dom.get('wiring-port-requirement');
+    assert.equal(requirement.hidden, false, 'ヘルプを開かなくても必須条件を確認できる');
+    for (const id of ['wiring-from-port', 'wiring-to-port']) {
+        assert.equal(dom.get(id).getAttribute('aria-describedby'), requirement.id);
+    }
     assert.equal(instruction(), '');
     assert.equal(requests.length, 0);
     existing.open = true;
@@ -577,6 +646,8 @@ test('表示OFF・階層なしでも他ビューと未配置の候補を検索�
     assert.equal(document.activeElement, dom.get('wiring-target-add'));
     assert.equal(dom.get('wiring-target-ports').hidden, true);
     assert.equal(dom.get('wiring-existing').hidden, true);
+    assert.equal(dom.get('wiring-port-requirement').hidden, true);
+    assert.equal(dom.get('wiring-from-port').getAttribute('aria-describedby'), null);
     assert.equal(instruction(), '');
     await dom.get('wiring-target-form').dispatch('submit');
     await flush();

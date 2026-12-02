@@ -17,6 +17,7 @@ final class SecurityHeadersTest extends TestCase
         $second = $this->client->get('/index.php')->assertStatus(200);
         $nonces = [];
         foreach ([$first, $second] as $response) {
+            $this->assertStringContains('no-store', $response->getHeader('Cache-Control') ?? '');
             $policy = $response->getHeader('Content-Security-Policy') ?? '';
             $this->assertMatchesRegex("/'nonce-([A-Za-z0-9+\/=]+)'/", $policy);
             preg_match("/'nonce-([A-Za-z0-9+\/=]+)'/", $policy, $match);
@@ -103,6 +104,12 @@ final class SecurityHeadersTest extends TestCase
             file_put_contents($config, '<?php return [];');
             $disabled = $client->get('/login.php', ['X-Netarium-Test-Https' => 'on'])->assertStatus(200);
             $this->assertNull($disabled->getHeader('Strict-Transport-Security'));
+
+            file_put_contents($config, '<?php return [');
+            $unhealthy = $client->get('/healthcheck.php')->assertStatus(503);
+            $this->assertStringContains('no-store', $unhealthy->getHeader('Cache-Control') ?? '');
+            $this->assertStringContains('application/json', $unhealthy->getHeader('Content-Type') ?? '');
+            $this->assertSame(['status' => 'unavailable'], json_decode($unhealthy->getBody(), true));
         } finally {
             $server->stop();
             unlink($prepend);

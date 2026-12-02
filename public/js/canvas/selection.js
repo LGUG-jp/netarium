@@ -13,6 +13,7 @@ import { getTopModalContainer, requestModalClose } from '../core/modal-focus.js'
 import { isCurrentUserAdmin } from '../ui/access-control.js';
 import { closeDeviceTypePicker } from '../ui/device-type-picker.js';
 import { closeLinkSystemPicker } from '../ui/link-system-picker.js';
+import { closeHelpPopover } from '../ui/help-popover.js';
 import {
     suppressCanvasClickOnce
 } from './interaction-state.js';
@@ -675,7 +676,7 @@ export async function beginCanvasRangeSelection(
  */
 export async function onKeyDown(event) {
     if (event.key === 'Escape' && !event.isComposing && event.keyCode !== 229
-        && (closeDeviceTypePicker() || closeLinkSystemPicker())) {
+        && (closeHelpPopover({ restoreFocus: true }) || closeDeviceTypePicker() || closeLinkSystemPicker())) {
         event.preventDefault();
         event.stopImmediatePropagation();
         return;
@@ -688,13 +689,16 @@ export async function onKeyDown(event) {
             if ((topModal.id !== 'ledger-overlay' && topModal.id !== 'ledger-device-sheet-overlay') || !dismissLedgerPopups()) {
                 await requestModalClose();
             }
-        } else if (['management-connection-overlay', 'management-ssh-help-overlay'].includes(topModal.id)) {
+        } else if (topModal.id === 'management-connection-overlay') {
             handleManagementConnectionDialogKeydown(event);
         } else if (topModal.id === 'dashboard-overlay') {
             handleDashboardDialogKeydown(event);
         }
         return;
     }
+    // ヘルプ内の標準キー操作は妨げず、背後の編集ショートカットだけを止める。
+    if (event.target?.closest?.('.help-popover')) return;
+
     if (appState.floorPlanAdjustMode && handleFloorPlanEditorKeydown(event)) return;
     if (appState.floorPlanAdjustMode && event.key === 'Escape') {
         event.preventDefault();

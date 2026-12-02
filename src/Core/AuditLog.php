@@ -21,16 +21,17 @@ final class AuditLog
     public const SECURITY_WINDOW_LIMIT = 10;
     public const SECURITY_BUSINESS_HEADROOM_BYTES = 16777216; // 16 MiB: 拒否洪水に通常業務用の空きを使わせない
     public const SECURITY_STATE_FILE = '.security-window';
+    private const LOGIN_RATE_LIMIT_STATE_FILE = '.login-rate-limit-window';
     private const SECURITY_STATE_MAX_BYTES = 4096;
-    private const REQUIRED_SECURITY_EVENTS = [
+    private const ACCESS_SECURITY_EVENTS = [
         'authentication_required' => ['auth.authentication_denied', 'failure', 401],
         'password_change_required' => ['auth.authorization_denied', 'failure', 403],
         'insufficient_role' => ['auth.authorization_denied', 'failure', 403],
         'invalid_csrf' => ['auth.csrf_denied', 'failure', 403],
         'logout' => ['auth.logout', 'success', 302],
     ];
-    // 追加理由はここで結合する。旧版が保存した必須キーは追加・変更しない。
-    private const SECURITY_EVENTS = self::REQUIRED_SECURITY_EVENTS;
+    private const LOGIN_RATE_LIMIT_EVENTS = ['rate_limited' => ['auth.login', 'failure', 429]];
+    private const SECURITY_EVENTS = self::ACCESS_SECURITY_EVENTS + self::LOGIN_RATE_LIMIT_EVENTS;
     public const FILENAME_PATTERN = '/\Aaudit-(\d{4})(\d{2})(\d{2})-(\d{3})\.log\z/';
     private const RESERVATION_PATTERN = '/\A\.pending-[0-9a-f]{32}\z/';
     private const ALLOWED_COUNTS_KEYS = [
@@ -252,14 +253,22 @@ final class AuditLog
         return true;
     }
 
-    public static function recordSecurityEvent(array $config, string $reason, ?int $actorId): ?string
-    {
+    public static function recordSecurityEvent(
+        array $config,
+        string $reason,
+        ?int $actorId,
+        ?string $subjectUsername = null
+    ): ?string {
         if (!isset(self::SECURITY_EVENTS[$reason])) {
             return null;
         }
 
         try {
             [$event, $outcome, $httpStatus] = self::SECURITY_EVENTS[$reason];
+            $normalizedUsername = null;
+            if (is_string($subjectUsername) && self::isValidUsernameFormat($subjectUsername)) {
+                $normalizedUsername = mb_substr($subjectUsername, 0, 50);
+            }
             $requestId = bin2hex(random_bytes(16));
             $entry = [
                 'timestamp' => self::formatTimestamp(),
@@ -267,7 +276,7 @@ final class AuditLog
                 'event' => $event,
                 'outcome' => $outcome,
                 'actor_user_id' => $actorId,
-                'subject_username' => null,
+                'subject_username' => $normalizedUsername,
                 'target_type' => null,
                 'target_id' => null,
                 'target_count' => null,
@@ -284,14 +293,78 @@ final class AuditLog
         }
     }
 
+    public static function isLinkEntry(string $path): bool
+    {
+        if (is_link($path)) {
+            return true;
+        }
+        if (PHP_OS_FAMILY !== 'Windows') {
+            return false;
+        }
+        // Windows readlink() returns a path for ordinary entries as well as junctions.
+        $target = @readlink($path);
+        if ($target === false && !file_exists($path)) {
+            return false;
+        }
+        $parent = dirname($path);
+        $base = basename($path);
+        if ($base === '' || $parent === '' || $parent === $path) {
+            return false;
+        }
+        $resolved = $target !== false ? $target : realpath($path);
+        $parentResolved = realpath($parent);
+        if ($resolved === false || $parentResolved === false) {
+            return true;
+        }
+        $expected = rtrim($parentResolved, '\\/') . DIRECTORY_SEPARATOR . $base;
+        return strcasecmp($resolved, $expected) !== 0;
+    }
+
+    public static function containsSymlinkInPath(string $path): bool
+    {
+        $windows = PHP_OS_FAMILY === 'Windows';
+        $trimmed = rtrim($path, $windows ? '\\/' : '/');
+        if ($trimmed === '') {
+            return $path !== '' && self::isLinkEntry($path);
+        }
+        $current = $trimmed;
+        while ($current !== '') {
+            // A UNC share is a filesystem root; its server is not a directory.
+            if ($windows && preg_match('~\A//[^/]+/[^/]+\z~', str_replace('\\', '/', $current)) === 1) {
+                return is_link($current);
+            }
+            if (self::isLinkEntry($current)) {
+                return true;
+            }
+            $parent = dirname($current);
+            if ($parent === $current || $parent === '.' || $parent === '') {
+                break;
+            }
+            if (preg_match('~\A[A-Za-z]:[\\\\/]?\z~', $parent) === 1) {
+                if (self::isLinkEntry($parent)) {
+                    return true;
+                }
+                break;
+            }
+            $current = $parent;
+        }
+        return false;
+    }
+
     public static function prune(array $config): void
     {
         $dir = (string)($config['audit_log_directory'] ?? '');
         if ($dir === '' || !is_dir($dir)) {
             return;
         }
+        if (self::containsSymlinkInPath($dir)) {
+            throw new \RuntimeException('監査ログ保存先がシンボリックリンクです: ' . $dir);
+        }
 
         $lockFile = $dir . DIRECTORY_SEPARATOR . self::LOCK_FILE;
+        if (is_link($lockFile)) {
+            throw new \RuntimeException('監査ログの排他制御ファイルがシンボリックリンクです: ' . $lockFile);
+        }
         $lockFp = @fopen($lockFile, 'c+');
         if ($lockFp === false) {
             throw new \RuntimeException('監査ログの排他制御ファイルを開けません: ' . $lockFile);
@@ -383,7 +456,10 @@ final class AuditLog
      */
     private static function consumeSecurityQuota(string $dir, string $reason): ?bool
     {
-        $path = $dir . DIRECTORY_SEPARATOR . self::SECURITY_STATE_FILE;
+        // Keep the access audit state readable by older releases after rollback.
+        $isLoginRateLimit = isset(self::LOGIN_RATE_LIMIT_EVENTS[$reason]);
+        $events = $isLoginRateLimit ? self::LOGIN_RATE_LIMIT_EVENTS : self::ACCESS_SECURITY_EVENTS;
+        $path = $dir . DIRECTORY_SEPARATOR . ($isLoginRateLimit ? self::LOGIN_RATE_LIMIT_STATE_FILE : self::SECURITY_STATE_FILE);
         $window = intdiv(time(), self::SECURITY_WINDOW_SECONDS);
         if (is_link($path)) {
             return null;
@@ -396,8 +472,8 @@ final class AuditLog
             $state = json_decode($raw, true);
             if (
                 !is_array($state)
-                || array_diff_key(self::REQUIRED_SECURITY_EVENTS, $state) !== []
-                || array_diff_key($state, self::SECURITY_EVENTS) !== []
+                || array_diff_key($events, $state) !== []
+                || array_diff_key($state, $events) !== []
             ) {
                 return null;
             }
@@ -419,7 +495,7 @@ final class AuditLog
         } elseif (file_exists($path)) {
             return null;
         } else {
-            $state = array_fill_keys(array_keys(self::REQUIRED_SECURITY_EVENTS), ['window' => $window, 'count' => 0]);
+            $state = array_fill_keys(array_keys($events), ['window' => $window, 'count' => 0]);
         }
 
         if (($state[$reason]['window'] ?? null) !== $window) {
@@ -479,6 +555,13 @@ final class AuditLog
             return false;
         }
 
+        if (self::containsSymlinkInPath($dir)) {
+            if ($throwOnFailure) {
+                throw new ApiException('監査ログ保存先が不正です', 503);
+            }
+            return false;
+        }
+
         if (!is_dir($dir)) {
             if (!@mkdir($dir, 0700, true) && !is_dir($dir)) {
                 if ($throwOnFailure) {
@@ -489,6 +572,12 @@ final class AuditLog
         }
 
         $lockFile = $dir . DIRECTORY_SEPARATOR . self::LOCK_FILE;
+        if (is_link($lockFile)) {
+            if ($throwOnFailure) {
+                throw new ApiException('監査ログの排他制御ファイルが不正です', 503);
+            }
+            return false;
+        }
         $lockFp = @fopen($lockFile, 'c+');
         if ($lockFp === false) {
             if ($throwOnFailure) {
@@ -516,8 +605,9 @@ final class AuditLog
                     $entry['event'] = 'audit.security_suppressed';
                     $entry['outcome'] = 'failure';
                     $entry['actor_user_id'] = null;
+                    $entry['subject_username'] = null;
                     $entry['http_status'] = null;
-                    $entry['codes'] = [$securityReason, 'rate_limited'];
+                    $entry['codes'] = array_values(array_unique([$securityReason, 'rate_limited']));
                 }
             }
             self::pruneExpiredFiles($dir);
@@ -563,6 +653,12 @@ final class AuditLog
             $todayUtc = (new DateTimeImmutable('now', new DateTimeZone('UTC')))->format('Ymd');
             $targetFilename = self::determineTargetFile($existingFiles, $todayUtc, $lineBytes);
             $targetFilePath = $dir . DIRECTORY_SEPARATOR . $targetFilename;
+            if (is_link($targetFilePath)) {
+                if ($throwOnFailure) {
+                    throw new ApiException('監査ログファイルの形式が不正です', 503);
+                }
+                return false;
+            }
 
             $logFp = @fopen($targetFilePath, 'cb');
             if ($logFp === false) {
@@ -679,7 +775,14 @@ final class AuditLog
                 );
 
                 if ($fileDate instanceof DateTimeImmutable && $fileDate < $cutoffDate) {
-                    if (!@unlink($dir . DIRECTORY_SEPARATOR . $item) && $strict) {
+                    $expiredPath = $dir . DIRECTORY_SEPARATOR . $item;
+                    if (is_link($expiredPath)) {
+                        if ($strict) {
+                            throw new \RuntimeException('監査ログにシンボリックリンクが含まれています: ' . $item);
+                        }
+                        continue;
+                    }
+                    if (!@unlink($expiredPath) && $strict) {
                         throw new \RuntimeException('期限切れ監査ログを削除できません: ' . $item);
                     }
                 }
@@ -701,6 +804,12 @@ final class AuditLog
         foreach ($items as $item) {
             if (preg_match(self::FILENAME_PATTERN, $item, $m) === 1) {
                 $path = $dir . DIRECTORY_SEPARATOR . $item;
+                if (is_link($path)) {
+                    if ($throwOnFailure) {
+                        throw new ApiException('監査ログの形式が不正です', 503);
+                    }
+                    continue;
+                }
                 if (is_file($path)) {
                     clearstatcache(true, $path);
                     $size = @filesize($path);

@@ -2513,6 +2513,36 @@ PHP;
 
             $remaining = $db->query('SELECT legacy_link_id FROM legacy_link_conflicts ORDER BY legacy_link_id')->fetchAll(PDO::FETCH_COLUMN);
             $this->assertSame([503], $remaining);
+
+            // 上限超過下でも、既存機器を参照するビュー更新と台数削減は通る。
+            $current = $this->load();
+            $view = $this->find($current['views'], (int)$view1['id']);
+            $view['memo'] = '上限超過時もビューは編集できる';
+            $dev2 = $this->find($current['devices'], (int)$dev2['id']);
+            $service = new \Netarium\Services\Topology\ResourceSaveService($db);
+            $restrictedConfig = ['max_devices' => 1, 'max_views' => 100, 'max_additional_ips_per_device' => 1, 'max_canvas_notes_per_view' => 500];
+            $beforeCount = (int)$db->query('SELECT COUNT(*) FROM devices')->fetchColumn();
+            $service->save(['devices' => [], 'views' => [$this->viewOperation($current, $view)]], $restrictedConfig);
+            $this->assertSame($view['memo'], $this->find($this->load()['views'], (int)$view['id'])['memo']);
+            $this->assertSame($beforeCount, (int)$db->query('SELECT COUNT(*) FROM devices')->fetchColumn());
+            $service->save([
+                'devices' => [['operation' => 'delete', 'id' => $dev2['id'], 'expected_revision' => $dev2['resource_revision']]],
+                'views' => [],
+            ], $restrictedConfig);
+            $this->assertSame($beforeCount - 1, (int)$db->query('SELECT COUNT(*) FROM devices')->fetchColumn());
+            try {
+                $service->save([
+                    'devices' => [[
+                        'operation' => 'create',
+                        'id' => 992001,
+                        'device' => ['name' => 'OverLimitDevice', 'type' => 'switch', 'ip' => '', 'location' => '', 'manufacturer' => '', 'model' => '', 'asset_number' => '', 'serial_number' => '', 'mac_address' => '', 'memo' => ''],
+                    ]],
+                    'views' => [],
+                ], $restrictedConfig);
+                $this->fail('Net increase above max_devices must fail');
+            } catch (\Netarium\Core\ApiException $e) {
+                $this->assertSame(400, $e->getHttpStatus());
+            }
         } finally {
             $db = null;
             $this->client = $originalClient;

@@ -64,10 +64,6 @@
             ></div>
 
             <footer class="placement-manager-footer">
-                <p>
-                    「適用」で変更を確定し、自動保存します。
-                </p>
-
                 <div>
                     <button
                         type="button"

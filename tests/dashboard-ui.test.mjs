@@ -1197,3 +1197,51 @@ test('ダッシュボードの未確認はcheckingも含めて集計し台帳遷
     assert.deepEqual(shownIds, [3, 4]);
     await closeLedger();
 });
+
+test('dashboard: IP集計APIがHTTP 200でlogin_required=trueを返してもhandleAuthExpiredを呼び出し更新案内を出さない', async t => {
+    const dom = await setup(t);
+    let authExpiredCalled = 0;
+    let requestCount = 0;
+    const origHandleAuth = window.handleAuthExpired;
+    window.handleAuthExpired = () => {
+        authExpiredCalled++;
+        appState.authExpired = true;
+    };
+    globalThis.fetch = async url => {
+        requestCount++;
+        if (String(url).includes('action=load_ip_management_summary')) {
+            return {
+                ok: true,
+                status: 200,
+                redirected: false,
+                headers: new Headers({ 'Content-Type': 'application/json' }),
+                json: async () => ({ ok: false, login_required: true })
+            };
+        }
+        return { ok: true, json: async () => ({ ok: true, revision: 1, issues: [], summary: { error: 0, warning: 0, info: 0, total: 0 } }) };
+    };
+    try {
+        openDashboard();
+        await settleRefresh();
+        assert.equal(authExpiredCalled, 1);
+        assert.match(dom.get('dashboard-ip-status').textContent, /有効期限が切れました/);
+        assert.doesNotMatch(dom.get('dashboard-ip-status').textContent, /「更新」/);
+        assert.equal(dom.get('dashboard-refresh-btn').disabled, true);
+
+        const requestsBeforeReopen = requestCount;
+        closeDashboard();
+        openDashboard();
+        await settleRefresh();
+        assert.equal(dom.get('dashboard-overlay').hidden, false);
+        assert.equal(requestCount, requestsBeforeReopen);
+        assert.match(dom.get('dashboard-ip-status').textContent, /有効期限が切れました/);
+        assert.equal(dom.get('dashboard-ip-status').hidden, false);
+        assert.equal(dom.get('dashboard-refresh-btn').disabled, true);
+
+        await refreshDashboard();
+        assert.equal(requestCount, requestsBeforeReopen);
+    } finally {
+        appState.authExpired = false;
+        window.handleAuthExpired = origHandleAuth;
+    }
+});

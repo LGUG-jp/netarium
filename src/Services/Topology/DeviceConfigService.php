@@ -182,9 +182,10 @@ final class DeviceConfigService
         return $content;
     }
 
-    private static function text(mixed $value, int $max): string
+    private static function text(mixed $value, int $max, bool $rejectC1 = true): string
     {
-        if (!is_string($value) || preg_match('//u', $value) !== 1 || preg_match('/[\x00-\x1F\x7F]/u', $value) === 1 || preg_match('/\A.{0,' . $max . '}\z/us', $value) !== 1) {
+        $controlPattern = $rejectC1 ? '/[\x00-\x1F\x7F\x{0080}-\x{009F}]/u' : '/[\x00-\x1F\x7F]/';
+        if (!is_string($value) || preg_match('//u', $value) !== 1 || preg_match($controlPattern, $value) === 1 || preg_match('/\A.{0,' . $max . '}\z/us', $value) !== 1) {
             throw new ApiException('Configメタ情報の形式または文字数が不正です', 400);
         }
         return $value;
@@ -242,7 +243,7 @@ final class DeviceConfigService
                 if (!array_key_exists('actor_user_id', $row)) { throw new ApiException('invalid', 400); }
                 $item = ['id' => $id, 'device_id' => $device, 'generation' => $generation, 'content' => $content, 'created_at' => $date,
                     'actor_user_id' => $row['actor_user_id'] === null ? null : self::integer($row['actor_user_id'], 1),
-                    'actor_name' => self::text($row['actor_name'] ?? null, 100), 'memo' => self::text($row['memo'] ?? null, 200)];
+                    'actor_name' => self::text($row['actor_name'] ?? null, 100, false), 'memo' => self::text($row['memo'] ?? null, 200, false)];
                 $items[] = $item;
                 $byDevice[$device][] = $item;
             }

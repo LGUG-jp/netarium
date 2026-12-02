@@ -146,6 +146,7 @@ function requireAdminPageRole(): void
     if (!isAdminUser()) {
         recordAccessDenial('insufficient_role');
         http_response_code(403);
+        header('Cache-Control: no-store');
 
         header(
             'Content-Type: text/html; charset=UTF-8'

@@ -31,6 +31,12 @@ export function getExistingLinkCreationConnections() {
     return appState.links.filter(link => pairKey(link.from_id, link.to_id) === pair).sort((a, b) => a.id - b.id);
 }
 
+export function requiresLinkCreationPort(links) {
+    return links.some(link => ['from', 'to'].every(side =>
+        link[`${side}_port_name`] == null ? link[`${side}_port_id`] == null : !link[`${side}_port_name`].trim()
+    ));
+}
+
 export function cancelLinkCreationTarget() {
     appState.linkTargetId = null;
 }
@@ -92,9 +98,7 @@ export function submitLinkCreationTarget(fromPort, toPort) {
         showToast('ポート名は50文字以内で入力してください', 'warning');
         return false;
     }
-    if (!from && !to && getExistingLinkCreationConnections().some(link => ['from', 'to'].every(side =>
-        link[`${side}_port_name`] == null ? link[`${side}_port_id`] == null : !link[`${side}_port_name`].trim()
-    ))) {
+    if (!from && !to && requiresLinkCreationPort(getExistingLinkCreationConnections())) {
         showToast('両端のポートを指定していない接続が既にあります。少なくとも片側のポートを指定してください', 'warning');
         return false;
     }

@@ -5,6 +5,9 @@ namespace Netarium\Core;
 
 class Request
 {
+    public const DEFAULT_MAX_BODY_BYTES = 32 * 1024 * 1024;
+    private static ?int $defaultMaxBodyBytes = null;
+
     /**
      * HTTPメソッド確認
      */
@@ -17,14 +20,31 @@ class Request
         }
     }
 
+    public static function setDefaultMaxBodyBytes(?int $maxBytes): void
+    {
+        self::$defaultMaxBodyBytes = $maxBytes === null ? null : max(1, $maxBytes);
+    }
+
     /**
      * JSON Body読み込み
      */
-    public static function readJsonBody(): array
+    public static function readJsonBody(?int $maxBytes = null): array
     {
-        $raw = file_get_contents('php://input');
+        $limit = $maxBytes ?? self::$defaultMaxBodyBytes ?? self::DEFAULT_MAX_BODY_BYTES;
+        if ($limit < 1) {
+            $limit = 1;
+        }
+        $raw = file_get_contents('php://input', false, null, 0, $limit + 1);
 
-        if ($raw === false || trim($raw) === '') {
+        if ($raw === false) {
+            return [];
+        }
+
+        if (strlen($raw) > $limit) {
+            throw new ApiException('リクエストボディが上限を超えています', 413);
+        }
+
+        if (trim($raw) === '') {
             return [];
         }
 

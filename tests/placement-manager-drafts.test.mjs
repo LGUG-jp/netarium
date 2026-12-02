@@ -140,15 +140,19 @@ test('表示ビューの配置解除は関連する詳細入力だけを事前�
         const cell = ledger.createLedgerPlacementActionCell(appState.devices.find(row => row.id === deviceId));
         ledgerOverlay.appendChild(cell);
         await cell.querySelector('[data-ledger-action="placement"]').dispatch('click');
+        const impact = dom.get('placement-manager-impact');
+        assert.equal(impact.textContent, '');
         const options = dom.get('placement-manager-list').querySelectorAll('input');
         const checkbox = options.find(node => Number(node.value) === viewId);
         assert.equal(checkbox.checked, true);
         checkbox.checked = false;
         await checkbox.dispatch('change');
+        assert.match(impact.textContent, /解除 1件.*共通接続と手動経路は保持/);
         if (addView) {
             const added = options.find(node => Number(node.value) === 12);
             added.checked = true;
             await added.dispatch('change');
+            assert.match(impact.textContent, /追加 1件 \/ 解除 1件/);
         }
     }
     const stateSnapshot = () => structuredClone({

@@ -890,6 +890,11 @@
     margin-block-end: 8px;
 }
 
+.port-ledger-toolbar > h3 {
+    margin: 0;
+    font-size: 14px;
+}
+
 .port-ledger-scroll {
     --port-ledger-first-column: 7rem;
     container-name: port-ledger;

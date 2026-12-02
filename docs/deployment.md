@@ -56,7 +56,7 @@ HSTSはHTTPS専用ホストで管理者が選んだ場合だけ使用します�
 ## 前提条件
 
 - Windows Serverに管理者権限でログインできること。IISのWebサーバー、CGI（FastCGIを含む）、IIS管理ツールとIIS管理用PowerShellを導入する。更新時の要求排出にはIISの要求監視機能も必要。配備・運用用PowerShellスクリプト（`scripts/*.ps1`）はWindows PowerShell 5.1（日本語Windows Server／CP932）およびPowerShell 7に対応しており、文字コード誤認防止のため純粋なASCII（BOMなし）で構成されている
-- PHP 8.5.5以上（Windows x64のNon Thread Safe版）の`php.exe`と`php-cgi.exe`、SQLite Library 3.51.3以上を用意する
+- PHP 8.5.13以上（Windows x64のNon Thread Safe版）の`php.exe`と`php-cgi.exe`、SQLite Library 3.54.1以上を用意する
 - CLIと実IIS FastCGIの両方でArgon2idの生成・照合ができるPHPビルドを用意する。初期costは`memory_cost=19456` KiB、`time_cost=2`、`threads=1`。非対応時は配備を中止し、bcryptへ暗黙に代替しない。CLI／CGIの事前検査だけで実FastCGIの対応・負荷を測定済みとせず、[開発ガイド（配備の確認）](development.md#配備スクリプトの確認)を別途実施する
 - IIS実行IDから`php-cgi.exe`と、Ping利用時は`ping.exe`を実行できること。Ping利用時はPHPの`exec`を無効化しない
 - `SourcePath`、`InstallRoot`、`RollbackRoot`が互いに危険な包含関係にならないこと。`InstallRoot`と`RollbackRoot`は別領域にする
@@ -104,11 +104,14 @@ max_file_uploads = 20
 memory_limit = 512M
 max_execution_time = 300
 date.timezone = Asia/Tokyo
+expose_php = Off
+display_errors = Off
+session.upload_progress.enabled = 0
 log_errors = On
 error_log = "C:\php\logs\Netarium\php-errors.log"
 ```
 
-`exif`は`mbstring`の後に記載します。`fileinfo`が`php-cgi.exe -m`に表示されない配布物では`extension=fileinfo`も有効化します。`PDO`、`session`、`json`は通常組み込みのため、`-m`に表示されれば追加の`extension=`行は不要です。`mbstring`は台帳文字列のコードポイント制限やCSV取込のために必須です。`intl`は推奨します。`pdo_sqlite`、`sqlite3`、`fileinfo`、`zip`、`gd`、`exif`、`mbstring`は必須です。
+`exif`は`mbstring`の後に記載します。`fileinfo`が`php-cgi.exe -m`に表示されない配布物では`extension=fileinfo`も有効化します。`PDO`、`session`、`json`は通常組み込みのため、`-m`に表示されれば追加の`extension=`行は不要です。`mbstring`は台帳文字列のコードポイント制限やCSV取込のために必須です。`intl`は推奨します。`pdo_sqlite`、`sqlite3`、`fileinfo`、`zip`、`gd`、`exif`、`mbstring`は必須です。セキュリティ硬化のため、`expose_php = Off`、`display_errors = Off`、`session.upload_progress.enabled = 0`も必ず設定します。
 
 `log_errors = On`と`error_log = "C:\php\logs\Netarium\php-errors.log"`を指定し、Web公開領域外の専用ファイルへ記録します。未設定または書込不能な保存先では、PHPの`error_log()`出力がFastCGIの`STDERR`へ流れます。IISの既定設定（`stderrMode="ReturnStdErrIn500"`）では、データベースbusy等のHTTP 503応答がHTTP 500へ変換されるため、パス指定だけでは不十分です。
 
@@ -172,11 +175,16 @@ fresh setupの失敗時はsnapshotから元の構造・公開ディレクトリ�
 
 ### 2. 配備を実行する
 
-管理者PowerShellでリリースルートへ移動し、次のコマンドを実行します。`SourcePath`を省略するとスクリプト自身のあるリリースルートを使用します。引数を省略した対話実行では設置先、サイト名、プール名、PHP CGI、Binding方式などを順に選択・入力します。自動実行では必要な引数をすべて指定し、`-NonInteractive`で不足時に停止させます。
+管理者権限で Windows PowerShell を開き、リリース ZIP の展開先で `scripts/manage.ps1` を実行します。メニューから導入・更新・バックアップ・復元・撤去を選べます。`-PlanOnly` を付けると、選んだ操作の対象と変更範囲だけを表示します。操作が終わるとメニューに戻ります。更新と撤去には、インストール済みディレクトリではなく別に展開したリリースを使ってください。
+
+従来の個別スクリプトも使えます。`setup-iis.ps1` を引数なしで実行すると推奨設定が表示されます。変更する項目だけ番号で選択するか、既存 IIS サイトを選んで物理パス・プール・PHP・バインディングを使用します。自動実行では必要な設定を明示して `-NonInteractive` を指定します。
+確認画面の `Setting sources` は、引数による指定（`explicit`）、IIS からの検出（`detected`）、既定値（`default`）、対話での入力・選択（`prompt`／`selected`）を示します。導入の実行時は他の保守操作と同じロックを取得し、確認時から対象や IIS 構成が変わっていれば変更せずに終了します。
+各操作の `Result` には、完了（`completed`）、プレビュー（`previewed`）、キャンセル（`cancelled`）、失敗（`failed`）を表示します。
+メニューは失敗した操作の終了コードも表示します。バックアップと復元の結果オブジェクトは従来どおり取得できます。
 
 ```powershell
 Set-Location C:\staging\netarium
-powershell -ExecutionPolicy Bypass -File .\scripts\setup-iis.ps1
+powershell -ExecutionPolicy Bypass -File .\scripts\manage.ps1
 ```
 
 標準構成はNetarium専用の独立IIS Siteです。`-HostName`には利用者がアクセスする**サービスFQDN**（例: `netarium.example.local`）を指定します。WindowsホストのFQDNとは別に設定でき、両者が一致する必要はありません。DNS登録と接続元制限を事前に確認してください。アプリケーションはサイトのルート`/`で公開し、`/netarium`などのサブパス配備はサポートしません。

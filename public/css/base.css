@@ -74,8 +74,6 @@ textarea:focus {
     border-color: var(--primary);
 }
 
-input[readonly]:focus-visible,
-textarea[readonly]:focus-visible,
 select:disabled:focus-visible {
     outline: none !important;
     box-shadow: none !important;
