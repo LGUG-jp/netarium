@@ -1,0 +1,7 @@
+# Reviewed generic-api-key false positives: test-only passwords.
+# Working tree: path, rule, and line. Re-review affected entries when these lines change.
+tests/login-fastcgi.php:generic-api-key:194
+tests/suites/AuthTest.php:generic-api-key:217
+tests/suites/AuthTest.php:generic-api-key:218
+tests/suites/PasswordPolicyTest.php:generic-api-key:101
+tests/suites/PasswordPolicyTest.php:generic-api-key:97

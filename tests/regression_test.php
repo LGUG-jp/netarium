@@ -71,6 +71,13 @@ class RegressionTestRunner
         Suites\BackupAcceptanceTest::class,
     ];
 
+    public function __construct(?array $suites = null)
+    {
+        if ($suites !== null) {
+            $this->suites = $suites;
+        }
+    }
+
     public function run(): int
     {
         $startTime = microtime(true);
@@ -92,66 +99,78 @@ class RegressionTestRunner
             return 1;
         }
 
-        $client = new TestHttpClient($server->getBaseUrl());
-        echo "管理者ユーザーでログイン中... ";
-        if (!$client->login('admin', 'admin123')) {
-            echo "FAILED\n";
-            $server->stop();
-            return 1;
-        }
-        echo "OK\n\n";
-
         $totalTests = 0;
         $totalAssertions = 0;
         $passedCount = 0;
         $failedCount = 0;
         $failures = [];
+        $emptySuites = [];
 
-        foreach ($this->suites as $suiteClass) {
-            $refClass = new ReflectionClass($suiteClass);
-            $suiteName = $refClass->getShortName();
-            echo "------------------------------------------------------------\n";
-            echo " [Suite] {$suiteName}\n";
-            echo "------------------------------------------------------------\n";
-
-            /** @var TestCase $suiteInstance */
-            $suiteInstance = new $suiteClass($client);
-
-            $methods = $refClass->getMethods(ReflectionMethod::IS_PUBLIC);
-            foreach ($methods as $method) {
-                if (!str_starts_with($method->getName(), 'test')) {
-                    continue;
-                }
-
-                $testName = $method->getName();
-                $totalTests++;
-                $suiteInstance->resetAssertionsCount();
-
-                try {
-                    $method->invoke($suiteInstance);
-                    $assertions = $suiteInstance->getAssertionsCount();
-                    $totalAssertions += $assertions;
-                    $passedCount++;
-                    echo "  [PASS] {$testName} ({$assertions} assertions)\n";
-                } catch (Throwable $e) {
-                    $failedCount++;
-                    $failures[] = [
-                        'suite' => $suiteName,
-                        'test' => $testName,
-                        'message' => $e->getMessage(),
-                        'file' => $e->getFile(),
-                        'line' => $e->getLine(),
-                        'trace' => $e->getTraceAsString(),
-                    ];
-                    echo "  [FAIL] {$testName}: " . $e->getMessage() . "\n";
-                }
+        try {
+            $client = new TestHttpClient($server->getBaseUrl());
+            echo "管理者ユーザーでログイン中... ";
+            if (!$client->login('admin', 'admin123')) {
+                echo "FAILED\n";
+                return 1;
             }
-            echo "\n";
-        }
+            echo "OK\n\n";
 
-        echo "テストサーバーを停止・一時データを削除中... ";
-        $server->stop();
-        echo "OK\n\n";
+            foreach ($this->suites as $suiteClass) {
+                $refClass = new ReflectionClass($suiteClass);
+                $suiteName = $refClass->getShortName();
+                echo "------------------------------------------------------------\n";
+                echo " [Suite] {$suiteName}\n";
+                echo "------------------------------------------------------------\n";
+
+                /** @var TestCase $suiteInstance */
+                $suiteInstance = new $suiteClass($client);
+
+                $methods = $refClass->getMethods(ReflectionMethod::IS_PUBLIC);
+                $suiteTests = 0;
+                foreach ($methods as $method) {
+                    if (!str_starts_with($method->getName(), 'test')) {
+                        continue;
+                    }
+
+                    $suiteTests++;
+                    $testName = $method->getName();
+                    $totalTests++;
+                    $suiteInstance->resetAssertionsCount();
+
+                    try {
+                        $method->invoke($suiteInstance);
+                        $assertions = $suiteInstance->getAssertionsCount();
+                        $totalAssertions += $assertions;
+                        $passedCount++;
+                        echo "  [PASS] {$testName} ({$assertions} assertions)\n";
+                    } catch (Throwable $e) {
+                        $failedCount++;
+                        $failures[] = [
+                            'suite' => $suiteName,
+                            'test' => $testName,
+                            'message' => $e->getMessage(),
+                            'file' => $e->getFile(),
+                            'line' => $e->getLine(),
+                            'trace' => $e->getTraceAsString(),
+                        ];
+                        echo "  [FAIL] {$testName}: " . $e->getMessage() . "\n";
+                    }
+                }
+                if ($suiteTests === 0) {
+                    $emptySuites[] = $suiteName;
+                    echo "  [FAIL] {$suiteName}: 実行対象のテストメソッドが 0 件です\n";
+                }
+                echo "\n";
+            }
+        } catch (Throwable $e) {
+            echo "FAILED\n";
+            echo "テスト実行中に予期しないエラーが発生しました: " . $e->getMessage() . "\n";
+            return 1;
+        } finally {
+            echo "テストサーバーを停止・一時データを削除中... ";
+            $server->stop();
+            echo "OK\n\n";
+        }
 
         $duration = round(microtime(true) - $startTime, 2);
 
@@ -174,6 +193,16 @@ class RegressionTestRunner
                 echo "   {$fail['message']}\n";
                 echo "   at {$fail['file']}:{$fail['line']}\n\n";
             }
+            return 1;
+        }
+
+        if ($emptySuites !== []) {
+            echo "\n>>> テスト失敗: テストメソッドが 0 件のスイートがあります (" . implode(', ', $emptySuites) . ") <<<\n";
+            return 1;
+        }
+
+        if ($totalTests === 0 || $passedCount !== $totalTests) {
+            echo "\n>>> テスト失敗: 実行されたテストが 0 件または件数が一致しません (実行: {$totalTests}, 成功: {$passedCount}) <<<\n";
             return 1;
         }
 

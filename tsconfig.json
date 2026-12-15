@@ -1,0 +1,21 @@
+{
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": false,
+    "noEmit": true,
+    "strict": true,
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2022", "DOM"],
+    "types": []
+  },
+  "files": [
+    "public/js/core/link-route-data.js",
+    "public/js/canvas/manual-link-route.js",
+    "tests/types/link-route-contract.js",
+    "public/js/core/resource-save.js",
+    "tests/types/resource-save-contract.js"
+  ],
+  "include": []
+}

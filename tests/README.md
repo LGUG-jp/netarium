@@ -76,10 +76,10 @@ php tests/docker-backup-runners.test.php
 
 ### Docker CI 検証
 
-Linux コンテナ環境または CI 上で、Docker Compose による起動、ヘルスチェック（`public/healthcheck.php`）、更新・自動ロールバック CLI（`scripts/docker-update.sh`）、全損復旧（空 Volume への `docker-restore.sh`）、および公開スナップショットからの Docker ビルドを検証します。
+Linux コンテナ環境または CI 上で、Docker Compose による起動、ヘルスチェック（`public/healthcheck.php`）、更新・自動ロールバック CLI（`scripts/docker-update.sh`）、全損復旧（空 Volume への `docker-restore.sh`）を検証します。
 
 GitHub Actions の Docker CI ワークフロー（`.github/workflows/docker-poc.yml`）は、通常の Pull Request では自動起動しません。
-手動起動（`workflow_dispatch`）またはリリース公開ワークフロー（`release-publish.yml`）からの呼び出し（`workflow_call`）により、常に全手順（`full`）を一括検証します。
+手動起動（`workflow_dispatch`）または `workflow_call` により、常に全手順（`full`）を一括検証します。
 
 ### JavaScript 単体・結合テスト
 ```powershell
@@ -249,7 +249,8 @@ PHP の SQLite・ZIP・GD・Argon2id が必要です。実 IIS／FastCGI、実�
 ### 2.0.0 候補のリリース検証
 
 準備 PR では、公開資材の版表記とリンク、起動時の版表示、直接関連する Web／完全 ZIP 回帰、既存 CI を確認します。
-最終候補の全件回帰、実資材互換性、Docker CI `full`、Private release dry-run、実環境受入は、マージ後の固定 `main` SHA に対して判定します（詳細は [変更履歴](../CHANGELOG.md) を参照してください）。
+旧運用では、マージ後に `main` の SHA を固定し、全件回帰、実資材互換性、Docker CI `full`、実環境受入を判定していました。
+現行の検証項目は[リリース手順](../docs/release.md#リリース判定時の検証)を参照してください。
 合成環境での実ブラウザ操作と実環境（IIS／Docker）の受入は、人が対象 SHA・結果・未確認範囲を記録します。
 未実施項目、SKIP、旧コードを使わない合成 fixture や候補同士の往復の成功を、正式版実資材の受入成功へ読み替えません。
 

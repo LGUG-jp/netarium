@@ -6,7 +6,7 @@
 
 - ローカル開発・互換性確認の最低版: PHP 8.5.5 以上、SQLite Library 3.51.3 以上
 - Git
-- Node.js（JavaScript 単体テスト・公開スナップショット検証・限定型チェック実行時）
+- Node.js（JavaScript 単体テスト・限定型チェック実行時）
 
 実行時に必要な PHP 拡張は [プロジェクト README](../README.md) を参照してください。アプリケーションの公開ルートはリポジトリルートではなく `public/` です。
 
@@ -37,7 +37,7 @@ Git へ追加しないデータと生成物は、[コントリビューション
 - **コードを変更した場合**: 変更箇所に対応する構文確認と動作・回帰テストを行います。全件実行のタイミングと再実行の判断は「[確認の範囲と再実行](#確認の範囲と再実行)」に従います。
 - **画面を変更した場合**: 人による実ブラウザでの表示・操作・レイアウト・操作感の確認を前提とします。AI による日常的な実装・修正ではブラウザの起動、UI 操作、スクリーンショット取得、Headless Browser（Chromium 等）による検証を必須とせず、コードベースの確認（構文確認、差分確認、直接関係するテスト）にとどめ、確認が必要な画面や操作を Pull Request へ未確認事項として引き継ぎます。
 - **IIS、PHP ランタイム、配備処理・設定を変更した場合**: 検証環境で変更した設定と関連する動作を確認します。通常の PHP コード変更だけで毎回 IIS 配備を行うものではありません。配備の統合確認は「[配備スクリプトの確認](#配備スクリプトの確認)」、公開範囲と初回起動は [配備ガイド](deployment.md) に従います。
-- **文書を変更した場合**: 参照先、記述、バージョン表記、リンク・アンカー、差分の整合性を確認します。公開対象文書や抽出ルールに影響する場合は公開スナップショット検査も確認します。
+- **文書を変更した場合**: 参照先、記述、バージョン表記、リンク・アンカー、差分の整合性を確認します。文書や画像に機密情報や公開できない第三者素材が含まれていないことも確認します。
 - **容量制限を変更した場合**: 登録、出力、復元の上限直前・一致・超過を合成データで確認し、旧図面・新図面・ZIP・展開物・自動退避の共存容量を確認します。
 
 次は動作に関係する変更で確認対象となる主な観点です。変更していない領域を一律に手作業で確認する必要はありません。
@@ -98,19 +98,19 @@ CI で同じ検証を行う場合は、早期の原因切り分けや環境差�
 
 | 検証 | ローカル | 現行の CI |
 | --- | --- | --- |
-| 秘密情報の検出 | リリース前に `gitleaks dir --redact=100 .` で未追跡ファイルを含む作業ツリーを確認 | 同 `checks` ジョブが開発正本の PR・`main` への push に含まれるコミットを検査 |
+| 秘密情報の検出 | リリース前に `gitleaks dir --redact=100 .` で未追跡ファイルを含む作業ツリーを確認 | 同 `checks` ジョブが PR・`main` への push に含まれるコミットを検査 |
 | PHP 構文 | 変更した PHP ファイルを確認。PHP 未変更なら原則不要 | [Lightweight CI](../.github/workflows/php-syntax-check.yml) の `checks` ジョブが全 PHP ファイルの構文を確認 |
 | PowerShell 構文・文字コード | 変更したスクリプトの構文・ASCII/BOM 条件を確認。未変更なら原則不要 | 同 `checks` ジョブが `scripts/*.ps1` の ASCII および BOM を検査。PowerShell の構文や動作までは保証しない |
-| 公開スナップショット・リリース安全性 | 公開資材や抽出ルール、公開処理の変更時に確認。無関係な機能変更では重複実行不要 | 同 `checks` ジョブが Docker を起動せずに公開スナップショットの抽出可能性を検証し、開発正本でのみ外部資格情報なしで安全境界テスト 4 ファイルを実行 |
 | JavaScript | 通常は対象ファイルを明示したテストと関連する起動・結合確認 | アプリの JavaScript 全件や対象機能のテストを一律に実行する CI はないため、CI 成功だけで代替しない |
-| JavaScript 限定型チェック | 開発正本で `npm ci --ignore-scripts --no-audit --no-fund` 後に `npm run typecheck`。独立 2 モジュールの本体と、保存境界を含む型契約検証。`resource-save.js` 本体全体は未検査 | 同 `checks` ジョブが開発正本限定で依存導入と型チェックを実行。公開側ではスキップ |
+| JavaScript 限定型チェック | `npm ci --ignore-scripts --no-audit --no-fund` 後に `npm run typecheck`。独立 2 モジュールの本体と、保存境界を含む型契約検証。`resource-save.js` 本体全体は未検査 | 同 `checks` ジョブが依存導入と型チェックを実行 |
 | PHP API 回帰 | 通常は対象経路、コア改修・リリース判定は必要な全件回帰 | 軽量 CI や Docker CI を PHP API 全件回帰の代わりにしない |
-| Docker 統合 | Docker・配備・実行環境依存の変更時に必要な経路を確認。通常の画面変更ではローカル再現不要 | [Docker CI](../.github/workflows/docker-poc.yml) が手動起動またはリリース公開ワークフロー（`release-publish.yml`）からの呼び出しで全段（`full`）を検証。PR では自動起動しない |
+| Docker 統合 | Docker・配備・実行環境依存の変更時に必要な経路を確認。通常の画面変更ではローカル再現不要 | [Docker CI](../.github/workflows/docker-poc.yml) が手動起動（`workflow_dispatch`）または `workflow_call` で全段（`full`）を検証。PR では自動起動しない |
 
 起動条件と実行範囲の正本は workflow 定義です。
 Lightweight CI（`.github/workflows/php-syntax-check.yml`）は `main` への push とすべての Pull Request で実行されます。
 PR の変更内容を問わず一律に `checks` の 1 ジョブで実行し、concurrency 設定により同一 PR の古い run のみ自動キャンセルして、`main` への push はキャンセルせずに完了させます。
-Docker 検証（`.github/workflows/docker-poc.yml`）は PR では起動せず、手動実行またはリリース公開時のゲートとして全段（`full`）を実行します。
+リリース責任者は公開前に Docker CI（`.github/workflows/docker-poc.yml`）を手動で実行し、`full` の結果と対象 SHA を確認します。
+GitHub Release 公開時のイメージのスモークテストは `full` を代替しません。
 ローカルの commit だけでは Actions は起動せず、PR 作成や PR ブランチへの push に応じて実行されます。
 文書変更で CI が起動しても、それを理由にローカルで同じ検査を追加実行しません。
 CI に任せた検証は対象コミットと実行結果を確認し、未起動・スキップ・実行中を成功とみなしません。
@@ -126,14 +126,12 @@ CI はバージョンを固定した Gitleaks の標準ルールを使い、PR �
 Netarium の CI は、PR 時の軽量検査とリリース時の全段検証を分離しています。
 
 - **軽量 CI（`.github/workflows/php-syntax-check.yml` / `checks`）**:
-  1. 開発正本の PR はベースから PR 先端まで、`main` への push は更新前から更新後までのコミットを Gitleaks で検査
-  2. 全 PHP ファイルの構文検査（`php -l`）
-  3. 配備用 PowerShell スクリプト（`scripts/*.ps1`）の ASCII および BOM 検査
-  4. Docker を起動しない公開スナップショットの抽出可能性検査（`scripts/export-public-snapshot.mjs`）
-  5. 外部資格情報を持たない隔離環境でのリリース安全性検査（開発正本限定で `tests/export-public-snapshot.test.mjs`、`tests/release-sync.test.mjs`、`tests/release-control.test.mjs`、`tests/release-finalize.test.mjs`）
-  6. 開発正本限定の JavaScript 限定型チェック（`npm ci --ignore-scripts --no-audit --no-fund` 後に `npm run typecheck`）
+  1. PR はベースから PR 先端まで、`main` への push は更新前から更新後までのコミットを Gitleaks で検査
+  2. JavaScript 限定型チェック（`npm ci --ignore-scripts --no-audit --no-fund` 後に `npm run typecheck`）
+  3. 全 PHP ファイルの構文検査（`php -l`）
+  4. 配備用 PowerShell スクリプト（`scripts/*.ps1`）の ASCII および BOM 検査
 - **Docker CI（`.github/workflows/docker-poc.yml` / `full`）**:
-  手動起動（`workflow_dispatch`）またはリリース公開ワークフローからの呼び出し（`workflow_call`）で、Compose 構文、イメージビルド、PHP 拡張・SQLite 版照合、Linux ping、配備初期化診断、bootstrap 秘密、操作ロック、HTTP・認証付き API、SQLite／セッション永続化、停止型完全バックアップ・復元、`scripts/docker-update.sh`・`scripts/docker-restore.sh`、公開スナップショットからの Docker ビルドと Apache 構文を一括検証します。
+  手動起動（`workflow_dispatch`）または呼び出し（`workflow_call`）で、Compose 構文、イメージビルド、PHP 拡張・SQLite 版照合、Linux ping、配備初期化診断、bootstrap 秘密、操作ロック、HTTP・認証付き API、SQLite／セッション永続化、停止型完全バックアップ・復元、`scripts/docker-update.sh`・`scripts/docker-restore.sh` を一括検証します。
   なお、Docker の containerd image store では同一内容の再ビルド後も稼働コンテナが旧イメージを参照する場合があるため、`docker-update.sh` は成功時に自身が生成した退避タグだけを解除します。
 
 ### GitHub Actions の固定参照と更新
@@ -229,7 +227,9 @@ node --test tests/view-combobox.test.mjs tests/toast.test.mjs tests/auto-save.te
 
 #### 配備 PowerShell スクリプトの文字コード規約
 
-公開成果物に含まれる配備・運用用 PowerShell スクリプト（`scripts/*.ps1`）は、日本語 Windows Server の Windows PowerShell 5.1（CP932）での文字コード誤認と改行破損を防ぐため、**BOM なしの純粋な ASCII（`0x00`〜`0x7F`）のみ**で記述します。公開スナップショット生成および軽量 CI で fail-closed 検査します。テスト用スクリプト（`tests/*.ps1`）はテストデータの非 ASCII リテラルを許容しますが、コメントは ASCII 英語で記述します。
+公開成果物に含まれる配備・運用用 PowerShell スクリプト（`scripts/*.ps1`）は、日本語 Windows Server の Windows PowerShell 5.1（CP932）での文字コード誤認と改行破損を防ぐため、**BOM なしの純粋な ASCII（`0x00`〜`0x7F`）のみ**で記述します。
+軽量 CI は違反を検出すると失敗します。
+テスト用スクリプト（`tests/*.ps1`）はテストデータの非 ASCII リテラルを許容しますが、コメントは ASCII 英語で記述します。
 
 ## 自動テスト（回帰確認テスト）
 
