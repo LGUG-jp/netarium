@@ -1,67 +1,66 @@
-name: Finalize release
+name: Publish release image
 
 on:
-  push:
-    branches: [main]
+  release:
+    types: [published]
   workflow_dispatch:
     inputs:
-      version:
-        description: 'Recovery only: MAJOR.MINOR.PATCH'
+      tag:
+        description: 'Release tag to publish (e.g. v2.1.0)'
         required: true
         type: string
 
 permissions: {}
 
-# One run per merge commit: a pending finalizer must never be replaced by an
-# unrelated later push. The finalizer is idempotent and refuses older versions.
 concurrency:
-  group: release-finalize-${{ github.sha }}
+  group: release-publish-image-${{ github.event.release.tag_name || inputs.tag }}
   cancel-in-progress: false
 
 jobs:
-  finalize:
-    # Recovery dispatch must also run reviewed main code, never a branch or tag copy.
-    if: github.repository == 'LGUG-jp/netarium' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    outputs:
-      state: ${{ steps.finalize_step.outputs.state }}
-      version: ${{ steps.finalize_step.outputs.version }}
-      tag: ${{ steps.finalize_step.outputs.tag }}
-    permissions:
-      contents: write
-      pull-requests: read
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          ref: ${{ github.sha }}
-          fetch-depth: 1
-          persist-credentials: false
-      - name: Finalize reviewed release
-        id: finalize_step
-        run: node scripts/release-finalize.mjs
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GITHUB_TOKEN: ${{ github.token }}
-          RELEASE_VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.version || '' }}
-
   publish-image:
-    needs: finalize
-    if: github.repository == 'LGUG-jp/netarium' && github.ref == 'refs/heads/main' && needs.finalize.outputs.state == 'complete'
+    if: github.repository == 'LGUG-jp/netarium'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
       contents: read
       packages: write
     steps:
+      - name: Resolve and validate release tag
+        id: resolve
+        env:
+          EVENT_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          if [[ ! "$EVENT_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Release tag must match vMAJOR.MINOR.PATCH: $EVENT_TAG"
+            exit 1
+          fi
+          version="${EVENT_TAG#v}"
+          echo "tag=$EVENT_TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          ref: ${{ needs.finalize.outputs.tag }}
+          ref: ${{ steps.resolve.outputs.tag }}
           fetch-depth: 1
           persist-credentials: false
+
+      - name: Verify version.php matches release tag
+        env:
+          EXPECTED_VERSION: ${{ steps.resolve.outputs.version }}
+        run: |
+          php -r '
+          $v = require "version.php";
+          $expected = getenv("EXPECTED_VERSION");
+          if ($v !== $expected) {
+              fwrite(STDERR, "version.php ($v) does not match tag version ($expected)\n");
+              exit(1);
+          }
+          echo "version.php verified: $v\n";
+          '
+
       - name: Build and smoke-test Docker image
         env:
-          VERSION_TAG: ${{ needs.finalize.outputs.version }}
+          VERSION_TAG: ${{ steps.resolve.outputs.version }}
         run: |
           IMAGE_NAME="ghcr.io/lgug-jp/netarium"
           TARGET_IMAGE="${IMAGE_NAME}:${VERSION_TAG}"
@@ -98,15 +97,17 @@ jobs:
           echo "Apache $APACHE_VER (http2_module disabled)"
           '
           docker run --rm --platform linux/amd64 "${TARGET_IMAGE}" apache2ctl -t
+
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@9780b0c442fbb1117ed29e0efdff1e18412f7567 # v3.3.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Push fixed version image to GHCR
         env:
-          VERSION_TAG: ${{ needs.finalize.outputs.version }}
+          VERSION_TAG: ${{ steps.resolve.outputs.version }}
         run: |
           IMAGE_NAME="ghcr.io/lgug-jp/netarium"
           TARGET_IMAGE="${IMAGE_NAME}:${VERSION_TAG}"

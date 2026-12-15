@@ -1,0 +1,37 @@
+# 0010 配備スナップショットの秘密保護と実行時領域の読取制限
+
+- Status: Accepted
+- Date: 2026-10-13
+- Related Issue: #198、#72、#132、#109
+
+## Context
+
+配備スナップショットには利用者のパスワードハッシュを含むDB、環境固有設定、IISのPool資格情報が含まれます。従来はPoolパスワードをmanifestへ平文保存し、親から一般UsersのReadを継承する場合がありました。dataの書込ACEだけを除去しても、既存のReadによる機密取得を防げません。
+
+Poolのパスワードを捨てると、同一Site／Poolの設定を復元する契約が成立しません。一方、保護方式による復元主体・ホスト移行の制限は運用に影響するため、実装前に依頼者がDPAPI LocalMachineと管理者専用ACLの組合せを採用しました。この採用は実IIS受入やリリース承認とは別です。
+
+## Decision
+
+スナップショットのルートは作成時からSYSTEM／Administrators専用DACLとし、継承を遮断します。既存のルートと配下も同じ主体へ制限し、秘密を書き込む前に保護を完了します。機密領域の所有者はAdministratorsに設定し、reparse pointを含む領域は拒否します。
+
+新しいmanifestはVersion 2とし、Poolパスワードを`iis-secrets.bin`へDPAPI LocalMachineで暗号化保存します。`Iis.AppPool.Password`はnullで保存します。復元では暗号文の読込・復号を対象ファイルやIISの変更より先に行い、復号不能なら続行しません。復元処理が返すmanifestにも平文パスワードを残しません。
+
+dataはSYSTEM／AdministratorsのFullControlと対象PoolのModify、configはSYSTEM／AdministratorsのFullControlと対象PoolのReadAndExecuteに限定します。配下の既存の明示Readも除去し、bootstrapだけはPoolのReadを認めません。プログラム領域の既存Readを一律に削除する変更はしません。rollbackでも旧機密ACLを復活させず、Poolを復元・必要なACLを設定した後にIISを再開します。
+
+アプリのセッションは有効な`storage_dir/sessions`のfiles handlerへ固定します。PHPの共通一時領域へフォールバックしません。sessionsは配備snapshotへ含めず、復元もしません。
+
+## Consequences
+
+同一ホストでは別の昇格した管理者もPool秘密を復元できます。LocalMachineだけでは別ローカル主体の復号を制限できないため、主体の制限はACLに依存します。DBやconfigの内容まで暗号化する方式ではなく、スナップショット全体を機密資材として扱います。
+
+別ホストでのPool秘密の復号はサポートしません。ホスト移行・全損復旧は既存の業務ZIPと承認済み構成記録から再構築し、IIS資格情報を別途安全に再設定します。証明書や秘密鍵の配備・保管を新たな必須条件にはしません。
+
+旧snapshotは復旧資材として保持し、平文秘密を含み得るルートと配下を管理専用ACLへ保護します。セッション保存先の切替後は再ログインが必要です。旧共有領域のファイルを自動で一括削除せず、対象アプリ・共有有無を特定したうえで運用手順に従って失効させます。旧アプリへrollbackする場合も、その版の実効session保存先とACLを再確認してから再開します。
+
+管理専用ACLを設定できない環境では配備・復元を拒否します。合成秘密でのローカル検証と、別ローカル主体／別Poolによる実読取拒否・管理者によるPool復元の実IIS受入を区別し、後者は#72で判定します。必要主体と受入項目の正本は[運用ガイド](../operations.md#機密領域のaclとスナップショット)と[配備試験ガイド](../deployment-testing.md#スナップショット実行時機密領域の保護の受入19872)です。
+
+## Alternatives considered
+
+- DPAPI CurrentUser：作成者のユーザーコンテキストに復号を制限できますが、別管理者によるrollbackができず、担当交代・プロファイル喪失時の復旧制約が増えるため採用しません。
+- 証明書による暗号化：秘密鍵を安全に移送すれば別ホストで復元できますが、証明書・秘密鍵の払い出し、保管、更新、復旧手順を配備前提へ追加する必要があるため採用しません。
+- Pool秘密の破棄：同一Site／Poolの復元契約を破壊するため採用しません。

@@ -5,7 +5,7 @@ on:
   workflow_call:
     inputs:
       source:
-        description: Fixed Private release candidate SHA
+        description: Commit SHA or ref to verify
         required: true
         type: string
 
@@ -246,14 +246,6 @@ jobs:
           if ($user !== "poc_ci_admin") { fwrite(STDERR, "Disaster recovery failed to restore user\n"); exit(1); }
           echo "Disaster recovery on empty volume PASS\n";
           '
-      - name: Verify Docker build from public export snapshot
-        run: |
-          export_dir="$RUNNER_TEMP/netarium-public-export-check"
-          node scripts/export-public-snapshot.mjs --commit HEAD --out-dir "$export_dir" \
-            --manifest-dir "$RUNNER_TEMP/netarium-public-export-manifest"
-          cd "$export_dir"
-          docker build -t netarium-public-export-test .
-          docker run --rm netarium-public-export-test apache2ctl -t
       - name: Diagnose container failures without exposing secrets
         if: failure()
         run: |

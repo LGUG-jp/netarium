@@ -26,8 +26,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Scan commits for secrets with Gitleaks (development repository only)
-        if: github.repository == 'LGUG-jp/netarium-dev'
+      - name: Scan commits for secrets with Gitleaks
         shell: bash
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
@@ -67,8 +66,7 @@ jobs:
           php-version: '8.5'
           tools: none
 
-      - name: Check limited JavaScript types (development repository only)
-        if: github.repository == 'LGUG-jp/netarium-dev'
+      - name: Check limited JavaScript types
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
           npm run typecheck
@@ -77,19 +75,26 @@ jobs:
         run: |
           echo "Running syntax check on all PHP files..."
           FAILED=0
+          COUNT=0
           find . -type f -name "*.php" -print0 > "$RUNNER_TEMP/netarium-php-files"
           while IFS= read -r -d '' file; do
+            COUNT=$((COUNT + 1))
             if ! php -l "$file"; then
               FAILED=1
             fi
           done < "$RUNNER_TEMP/netarium-php-files"
+
+          if [ "$COUNT" -eq 0 ]; then
+            echo "::error::No PHP files were found to syntax-check."
+            exit 1
+          fi
 
           if [ $FAILED -ne 0 ]; then
             echo "::error::PHP syntax errors were detected."
             exit 1
           fi
 
-          echo "All PHP files passed syntax check successfully."
+          echo "All $COUNT PHP files passed syntax check successfully."
 
       - name: Check PowerShell deployment scripts for non-ASCII characters and BOM
         run: |
@@ -98,7 +103,12 @@ jobs:
           import path from 'node:path';
 
           let failed = false;
-          for (const name of fs.readdirSync('scripts').filter(name => name.endsWith('.ps1'))) {
+          const files = fs.readdirSync('scripts').filter(name => name.endsWith('.ps1'));
+          if (files.length === 0) {
+            console.error('::error::No PowerShell scripts were found in scripts/ to check.');
+            process.exit(1);
+          }
+          for (const name of files) {
             const file = path.join('scripts', name);
             const bytes = fs.readFileSync(file);
             if (bytes.some(byte => byte > 0x7f)) {
@@ -111,19 +121,5 @@ jobs:
             }
           }
           if (failed) process.exit(1);
-          console.log('All deployment PowerShell scripts passed encoding check successfully.');
+          console.log(`All ${files.length} deployment PowerShell scripts passed encoding check successfully.`);
           NODE
-
-      - name: Validate public snapshot without Docker
-        run: |
-          mode=()
-          if [[ "$GITHUB_REPOSITORY" == "LGUG-jp/netarium" ]]; then
-            mode+=(--public-validation)
-          fi
-          node scripts/export-public-snapshot.mjs --commit HEAD "${mode[@]}" \
-            --out-dir "$RUNNER_TEMP/netarium-public-snapshot" \
-            --manifest-dir "$RUNNER_TEMP/netarium-public-snapshot-manifest"
-
-      - name: Exercise isolated release safety boundaries (no credentials)
-        if: github.repository == 'LGUG-jp/netarium-dev'
-        run: node --test tests/export-public-snapshot.test.mjs tests/release-sync.test.mjs tests/release-control.test.mjs tests/release-finalize.test.mjs

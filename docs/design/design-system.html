@@ -1,0 +1,334 @@
+<!doctype html>
+<html lang="ja">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Netarium デザインカタログ</title>
+    <link rel="icon" href="../../public/assets/icons/brand/netarium-mark-compact.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="../../public/css/tokens.css">
+    <link rel="stylesheet" href="../../public/css/base.css">
+    <link rel="stylesheet" href="../../public/css/modals/modal_base.css">
+    <link rel="stylesheet" href="../../public/css/modals/dashboard.css">
+    <link rel="stylesheet" href="../../public/css/modals/ledger.css">
+    <link rel="stylesheet" href="../../public/css/components/link_systems.css">
+    <link rel="stylesheet" href="../../public/css/components/help_popover.css">
+    <link rel="stylesheet" href="../../public/css/canvas.css">
+    <style>
+        /* カタログの紙面と、固定配置の製品部品を紙面内に置くための指定。 */
+        body.catalog { height: auto; overflow: visible; }
+        .catalog { overflow-wrap: anywhere; }
+        .catalog > header, .catalog > main, .catalog > footer {
+            max-width: 70rem;
+            margin-inline: auto;
+            padding: var(--space-6) clamp(var(--space-3), 4vw, var(--space-8));
+        }
+        .catalog h1, .catalog h2, .catalog h3, .catalog p { margin-block: 0 var(--space-3); }
+        .catalog main > section {
+            padding: clamp(var(--space-3), 3vw, var(--space-6));
+            margin-block-end: var(--space-6);
+            background: var(--bg-panel);
+            border: 1px solid var(--border-light);
+            border-radius: var(--radius-lg);
+        }
+        .catalog h3:not(:first-child) { margin-block-start: var(--space-6); }
+        .catalog-row, .catalog-grid { gap: var(--space-3); margin-block: var(--space-3); }
+        .catalog-row { display: flex; flex-wrap: wrap; align-items: center; }
+        .catalog-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); }
+        ul.catalog-grid { list-style: none; padding-inline-start: 0; }
+        .catalog-meta { color: var(--text-muted); font-size: .875rem; }
+        .catalog img { max-width: 100%; }
+        .catalog figure { margin: 0; }
+        .catalog figcaption { margin-block: var(--space-2); }
+        .catalog-surface {
+            padding: var(--space-3);
+            border: 1px solid var(--border-light);
+            border-radius: var(--radius-md);
+            background: var(--bg-main);
+        }
+        .catalog-rule { display: block; border-top: 2px solid var(--rule); margin-block: var(--space-2); }
+        .catalog-space { display: block; width: var(--space); height: var(--space-4); background: var(--primary); }
+        .catalog-neutral {
+            color: var(--neutral);
+            background-color: var(--neutral-bg);
+            border-color: var(--neutral-border);
+        }
+        .catalog input[type="text"] { max-width: 100%; width: 100%; }
+        .catalog pre { white-space: pre-wrap; margin-block-end: 0; }
+        .catalog [aria-hidden="true"] .btn,
+        .catalog [aria-hidden="true"] .modal-close-btn,
+        .catalog [aria-hidden="true"] [role="tab"],
+        .catalog .device, .catalog .topology-link { pointer-events: none; }
+        .catalog .dashboard-tabs { flex-wrap: wrap; overflow: visible; padding-inline: 0; }
+        .catalog .ledger-sheet-save-status { margin-left: 0; }
+        .catalog .placement-manager-dialog { max-height: none; }
+        .catalog .help-popover { position: relative; inset: auto; max-width: 100%; }
+        .catalog .help-popover::before { display: none; }
+        .catalog .catalog-canvas {
+            position: relative;
+            isolation: isolate;
+            display: grid;
+            grid-template-columns: auto minmax(0, 1fr) auto;
+            align-items: center;
+            padding: var(--space-6) var(--space-2);
+            overflow: hidden;
+        }
+        .catalog .canvas-coordinate-guide { inset: 0; width: 100%; height: 100%; z-index: -1; }
+        .catalog .device { position: relative; }
+        .catalog .catalog-canvas svg { width: 100%; overflow: visible; }
+        @media (max-width: 340px) {
+            .catalog .catalog-canvas { grid-template-columns: minmax(0, 1fr); justify-items: center; }
+            .catalog .catalog-canvas svg { width: 24px; transform: rotate(90deg); }
+        }
+    </style>
+</head>
+<body class="catalog">
+    <header>
+        <img src="../../public/assets/icons/brand/netarium-logo.svg" width="159" height="40" alt="Netarium">
+        <p class="catalog-meta">開発用資料</p>
+        <h1>Netarium デザインカタログ</h1>
+        <p>共通 CSS と SVG を使って、部品や状態の見え方を比較する資料です。<br>
+            表示例では既存のスタイルを直接参照し、模式例では配置や判断の違いを示します。アプリの起動・保存・削除は行いません。</p>
+        <nav aria-label="目次" class="catalog-row">
+            <a href="#brand">設計思想とブランド</a>
+            <a href="#foundations">基礎要素</a>
+            <a href="#components">部品と状態</a>
+            <a href="#patterns">操作パターン</a>
+            <a href="#network">ネットワーク UI</a>
+            <a href="#anti-patterns">避ける例</a>
+        </nav>
+    </header>
+    <main>
+        <section id="brand">
+            <h2>設計思想とブランド</h2>
+            <p>Netarium は、構成図と機器台帳を同じ機器情報で結び、日々の管理や引き継ぎに使えるようにします。<br>
+                構成図や一覧では、操作と状態を見分けられるように、色に加えて形やラベルを使います。</p>
+            <p>サービスマークの <strong>Node N</strong> は、4 つのノードと配線で「N」を形作ります。ブランドの 4 色は、機器や操作の状態色ではありません。</p>
+            <div class="catalog-grid">
+                <figure class="catalog-surface">
+                    <img src="../../public/assets/icons/brand/netarium-logo.svg" width="159" height="40" alt="">
+                    <figcaption>正式ロゴ：画面ヘッダー、文書の表題</figcaption>
+                </figure>
+                <figure class="catalog-surface">
+                    <img src="../../public/assets/icons/brand/netarium-mark.svg" width="48" height="48" alt="">
+                    <figcaption>ブランドマーク：正方形の表示枠</figcaption>
+                </figure>
+                <figure class="catalog-surface">
+                    <img src="../../public/assets/icons/brand/netarium-mark-compact.svg" width="24" height="24" alt="">
+                    <figcaption>コンパクトマーク：ファビコンなどの小さな表示</figcaption>
+                </figure>
+                <figure class="catalog-surface">
+                    <div class="catalog-row">
+                        <img src="../../public/assets/icons/brand/netarium-logo-mono.svg" width="127" height="32" alt="">
+                        <img src="../../public/assets/icons/brand/netarium-mark-mono.svg" width="32" height="32" alt="">
+                    </div>
+                    <figcaption>単色ロゴとマーク：白黒帳票、単色印刷</figcaption>
+                </figure>
+            </div>
+            <p>機器アイコンは種別を、ツールバーとアプリの操作アイコンは機能を示します。製品名を示すブランド資産とは使い分けます。</p>
+            <p class="catalog-meta">正本：<a href="../about.md">Netarium について</a> ／ <a href="../design-guidelines.md#アイコンとブランド資産の規律">アイコンとブランド資産の規律</a></p>
+        </section>
+
+        <section id="foundations">
+            <h2>基礎要素</h2>
+            <h3>セマンティックカラー</h3>
+            <ul class="catalog-grid" role="list">
+                <li><span class="badge badge-info">Primary / Info</span> 主操作、選択、情報</li>
+                <li><span class="badge catalog-neutral">Neutral</span> 補助操作、境界、背景</li>
+                <li><span class="badge badge-success">Success</span> 完了、疎通 OK</li>
+                <li><span class="badge badge-warning">Warning</span> 注意、未確定</li>
+                <li><span class="badge badge-danger">Danger</span> 削除、重大なエラー、競合</li>
+                <li><span class="badge badge-unknown">Unknown</span> 未確認。無効な操作もグレー系で示す</li>
+            </ul>
+            <h3>文字・余白・境界線</h3>
+            <div class="catalog-grid">
+                <div class="catalog-surface">
+                    <p><strong>機器名</strong>：判断に必要な主情報</p>
+                    <span class="is-muted">補足情報：設置先や管理 IP アドレス</span>
+                </div>
+                <div class="catalog-surface">
+                    <code>--space-2</code><span class="catalog-space" style="--space: var(--space-2)" aria-hidden="true"></span>
+                    <code>--space-4</code><span class="catalog-space" style="--space: var(--space-4)" aria-hidden="true"></span>
+                    <code>--space-8</code><span class="catalog-space" style="--space: var(--space-8)" aria-hidden="true"></span>
+                </div>
+                <div class="catalog-surface">
+                    <code>--border-light</code>：区切り<span class="catalog-rule" style="--rule: var(--border-light)" aria-hidden="true"></span>
+                    <code>--border-strong</code>：表ヘッダーなどの強い境界<span class="catalog-rule" style="--rule: var(--border-strong)" aria-hidden="true"></span>
+                </div>
+            </div>
+            <p><strong>フォーカス：</strong><kbd>Tab</kbd> で下のフォームへ移動すると、編集できない読み取り専用欄も Primary の枠で囲まれます。選択中の表示とは区別します。</p>
+            <p class="catalog-meta">正本：<a href="../../public/css/tokens.css">デザイントークン</a> ／ <a href="../../public/css/base.css">共通 CSS</a> ／ <a href="../design-guidelines.md#フォーカス表示">フォーカス表示</a></p>
+        </section>
+
+        <section id="components">
+            <h2>部品と状態</h2>
+            <h3>ボタンの階層と無効状態</h3>
+            <div class="catalog-grid">
+                <div><span class="btn btn-primary" aria-hidden="true">適用</span><p>Primary：「適用」など、その領域の主操作。</p></div>
+                <div><span class="btn btn-secondary" aria-hidden="true">全体表示</span><p>Secondary：「全体表示」などの補助操作。</p></div>
+                <div><a class="btn btn-tertiary" href="../design-guidelines.md#ボタン階層">ボタン階層の基準</a><p>Tertiary：ヘルプや詳細への導線。</p></div>
+                <div><span class="btn btn-danger" aria-hidden="true">削除</span><p>Danger：「削除」などの破壊的操作。</p></div>
+                <div><button type="button" class="btn btn-primary" disabled>保存</button><p>無効：この例では保存する変更がありません。</p></div>
+            </div>
+            <details class="catalog-surface">
+                <summary>主ボタンの HTML</summary>
+                <pre><code>&lt;button type="button" class="btn btn-primary"&gt;適用&lt;/button&gt;</code></pre>
+            </details>
+
+            <h3>入力欄と近傍エラー</h3>
+            <p>ラベルは入力後も表示します。エラーの理由と修正方法は入力欄の近くに置きます。</p>
+            <div class="catalog-grid">
+                <div>
+                    <label class="form-label" for="device-label">機器名</label>
+                    <input id="device-label" type="text" value="構成図用スイッチ">
+                </div>
+                <div>
+                    <label class="form-label" for="device-key">機器 ID（読み取り専用）</label>
+                    <input id="device-key" type="text" value="1001" readonly>
+                </div>
+                <div>
+                    <label class="form-label" for="link-systems-name">名称（エラー表示例）</label>
+                    <input id="link-systems-name" type="text" aria-invalid="true" aria-describedby="link-systems-name-error" required>
+                    <p class="form-error" id="link-systems-name-error">名称を入力してください。</p>
+                    <p class="catalog-meta">この見本では入力してもエラー表示は変わりません。</p>
+                </div>
+            </div>
+            <details class="catalog-surface">
+                <summary>入力エラーの HTML（エラー表示時）</summary>
+                <pre><code>&lt;label class="form-label" for="name"&gt;名称&lt;/label&gt;
+&lt;input id="name" type="text" aria-invalid="true" aria-describedby="name-error" required&gt;
+&lt;p id="name-error" class="form-error"&gt;名称を入力してください。&lt;/p&gt;</code></pre>
+            </details>
+            <p class="catalog-meta">実装：<a href="../../public/css/base.css">共通ボタンとフォーム</a> ／ <a href="../../templates/modals/link_systems.php">接続系統設定のテンプレート</a></p>
+
+            <h3>タブと一覧</h3>
+            <p>タブの選択は文字色だけでなく下線でも示します。次は「運用状況」が選択中の表示で、切り替えは行いません。</p>
+            <div class="dashboard-tabs" aria-hidden="true">
+                <span role="tab" aria-selected="true">運用状況</span>
+                <span role="tab" aria-selected="false">資産・保守</span>
+            </div>
+            <table class="data-table">
+                <caption>一覧の表示例：機器の疎通状態</caption>
+                <thead><tr><th scope="col">機器名</th><th scope="col">状態</th></tr></thead>
+                <tbody>
+                    <tr><td>構成図用スイッチ</td><td><span class="badge badge-success">OK</span></td></tr>
+                    <tr><td>構成図用ルーター</td><td><span class="badge badge-unknown">未確認</span></td></tr>
+                </tbody>
+            </table>
+            <p class="catalog-meta">実装：<a href="../../templates/modals/dashboard.php">ダッシュボードのタブ</a> ／ <a href="../../public/css/base.css">共通テーブルと状態ラベル</a></p>
+
+            <h3>機器個票の保存状態</h3>
+            <div class="catalog-grid">
+                <span class="ledger-sheet-save-status is-pending">… 保存待ち（「保存」で即時反映できます）</span>
+                <span class="ledger-sheet-save-status is-unconfirmed">? 保存状態が未確認です（下部バーの「保存状態を確認」を実行してください）</span>
+                <span class="ledger-sheet-save-status is-error">! 保存に失敗しました（「保存」で再試行できます）</span>
+                <span class="ledger-sheet-save-status is-conflict">! 他の変更と競合しています（強制上書き不可）</span>
+            </div>
+            <p>機器個票では、送信待ちを青、保存結果の確認が必要な状態をアンバーで表示します。</p>
+            <p class="catalog-meta">実装：<a href="../../public/js/core/save-queue.js">状態と文言</a> ／ <a href="../../public/css/modals/ledger.css">機器個票の状態スタイル</a>。上の表示は機器個票の例で、全画面共通のバッジではありません。</p>
+        </section>
+
+        <section id="patterns">
+            <h2>操作パターン</h2>
+            <h3>操作語彙と自動保存</h3>
+            <p>「適用」は入力の確定と自動保存キューへの追加です。続けて「保存」を押す必要はありません。<br>
+                「保存」は即時送信や再試行、「完了」は編集モードの終了、「登録」は新規作成に使います。<br>
+                「キャンセル」は未確定の入力を破棄して閉じる操作、「変更を取り消す」は値を戻す操作です。</p>
+            <p class="catalog-meta">正本：<a href="../design-guidelines.md#操作語彙ルール">操作語彙ルール</a></p>
+
+            <h3>モーダルの操作配置</h3>
+            <p>接続系統設定を抜粋した表示例です。削除を左端に分け、右側はキャンセル、適用の順に並べます。</p>
+            <figure>
+                <div class="placement-manager-dialog" aria-hidden="true">
+                    <div class="placement-manager-header"><strong>接続系統設定</strong><span class="modal-close-btn">×</span></div>
+                    <div class="catalog-surface">
+                        <strong>対象：庁内 LAN（例）</strong>
+                        <div class="link-systems-actions">
+                            <span id="link-systems-delete" class="btn btn-danger btn-secondary">削除</span>
+                            <span class="btn btn-cancel">キャンセル</span>
+                            <span class="btn btn-primary">適用</span>
+                        </div>
+                    </div>
+                </div>
+                <figcaption>通常のモーダルは上端から開きます。この資料ではダイアログの開閉・フォーカス制御を実行しません。</figcaption>
+            </figure>
+            <div class="catalog-surface">
+                <strong>削除確認の模式例</strong>
+                <p>「構成図用スイッチ」を完全に削除します。構成図の配置と、この機器の接続も削除されます。</p>
+                <div class="catalog-row" aria-hidden="true">
+                    <span class="btn btn-cancel">キャンセル</span>
+                    <span class="btn btn-danger">機器を完全削除</span>
+                </div>
+            </div>
+            <p>影響が大きい削除は中央の確認で対象名と影響を示し、実行ボタンに削除対象を明記します。</p>
+            <p class="catalog-meta">正本：<a href="../design-guidelines.md#モーダルと入力フォームの横断基準">モーダルの基準</a> ／ 実装：<a href="../../templates/modals/link_systems.php">接続系統設定</a></p>
+
+            <h3>情報階層とミニヘルプ</h3>
+            <p>対象・操作・判断に必要な条件は初期表示に置きます。Netarium 固有の仕様は、操作位置の近くに開く非モーダルのミニヘルプに分けます。</p>
+            <p class="catalog-meta">表示例：データ品質診断の展開時（抜粋）</p>
+            <div class="help-popover">
+                <div class="help-popover-header"><strong>診断結果について</strong></div>
+                <div class="help-popover-content">
+                    <ul>
+                        <li>診断対象：保存済みの機器・配置・接続。保存待ちの変更は含めません。</li>
+                        <li>問題件数：機器数ではなく、検出した問題のグループ数です。</li>
+                    </ul>
+                </div>
+            </div>
+            <p class="catalog-meta">正本：<a href="../design-guidelines.md#説明が必要な場面">説明が必要な場面</a> ／ 実装：<a href="../../templates/modals/data_quality.php">データ品質診断のミニヘルプ</a></p>
+        </section>
+
+        <section id="network">
+            <h2>ネットワーク UI</h2>
+            <p>機器名を主情報、IP アドレスを補助情報として表示します。疎通状態は外枠とラベルに出し、選択中のノードは外側の破線でも区別します。</p>
+            <figure>
+                <div class="catalog-canvas" aria-hidden="true">
+                    <div class="canvas-coordinate-guide"></div>
+                    <div class="device green selected">
+                        <div class="icon"><img class="icon-symbol" src="../../public/assets/icons/devices/l2-switch.svg" width="36" height="36" alt=""></div>
+                        <div class="device-name">スイッチ</div>
+                        <div class="device-ip">192.0.2.10</div>
+                        <div class="device-meta">OK</div>
+                    </div>
+                    <svg viewBox="0 0 200 24" preserveAspectRatio="none" height="24">
+                        <path class="topology-link" d="M 0 12 H 200" vector-effect="non-scaling-stroke" style="stroke: var(--link-system-teal)"></path>
+                    </svg>
+                    <div class="device unknown">
+                        <div class="icon"><img class="icon-symbol" src="../../public/assets/icons/devices/router.svg" width="36" height="36" alt=""></div>
+                        <div class="device-name">ルーター</div>
+                        <div class="device-ip">192.0.2.20</div>
+                        <div class="device-meta">未確認</div>
+                    </div>
+                </div>
+                <figcaption><span class="link-system-swatch" style="background-color: var(--link-system-teal)" aria-hidden="true"></span>
+                    機器ノードと接続線の表示例：選択中のスイッチ（疎通 OK）とルーター（未確認）を「庁内 LAN」（青緑）の接続系統で結んでいます。格子は配置の目安です。</figcaption>
+            </figure>
+            <p>接続系統の色は接続を分類するための色で、疎通や警告を表しません。系統を選ぶ UI では色の丸と名称を併記します。</p>
+            <p class="catalog-meta">正本：<a href="../architecture.md#接続系統とビュー内一覧">接続系統とビュー内一覧</a> ／ 実装：<a href="../../public/js/canvas/renderer.js">ノードと接続線の描画</a>、<a href="../../public/css/canvas.css">キャンバス CSS</a>、<a href="../../public/css/components/link_systems.css">接続系統 CSS</a></p>
+        </section>
+
+        <section id="anti-patterns">
+            <h2>避ける例</h2>
+            <p class="catalog-meta">以下は既存部品を使った誤用の模式例です。実装の見本ではありません。</p>
+            <div class="catalog-grid">
+                <div class="catalog-surface">
+                    <span class="badge badge-warning" aria-hidden="true">選択中</span>
+                    <p><strong>選択に警告色を使う：</strong>選択は Primary を使い、下線や破線などを併用します。</p>
+                </div>
+                <div class="catalog-surface">
+                    <div class="catalog-row" aria-hidden="true"><span class="btn btn-primary">適用</span><span class="btn btn-primary">キャンセル</span></div>
+                    <p><strong>「適用」と「キャンセル」を同じ主ボタンにする：</strong>主操作は同じ領域に原則 1 つとし、キャンセルは補助操作の見た目にします。</p>
+                </div>
+                <div class="catalog-surface">
+                    <div aria-hidden="true"><strong>機器一覧</strong><p>機器の一覧を表示します。</p></div>
+                    <p><strong>見出しを説明文で繰り返す：</strong>説明は操作条件、影響、次に取れる操作に絞ります。</p>
+                </div>
+            </div>
+        </section>
+    </main>
+    <footer>
+        <p>設計基準の正本：<a href="../design-guidelines.md">デザインガイドライン</a> ／ 操作の実装契約：<a href="../quality-invariants.md">品質不変条件チェックリスト</a> ／ レビュー手順：<a href="../../.agents/skills/netarium-ui-review/SKILL.md">Netarium UI レビュー</a></p>
+        <p>資産や規則を変更するときは正本を更新し、ここでは部品名・状態・参照先が変わった例を見直します。</p>
+        <a href="../README.md">文書案内</a>
+    </footer>
+</body>
+</html>

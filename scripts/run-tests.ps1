@@ -40,6 +40,9 @@ $TestScript = Join-Path $ProjectRoot 'tests\regression_test.php'
 & $PhpPath $TestScript
 
 $ExitCode = $LASTEXITCODE
+if ($null -eq $ExitCode) {
+    $ExitCode = 1
+}
 
 if ($ExitCode -eq 0) {
     Write-Host "`nAll regression tests completed successfully." -ForegroundColor Green

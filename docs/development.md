@@ -126,14 +126,12 @@ CI はバージョンを固定した Gitleaks の標準ルールを使い、PR �
 Netarium の CI は、PR 時の軽量検査とリリース時の全段検証を分離しています。
 
 - **軽量 CI（`.github/workflows/php-syntax-check.yml` / `checks`）**:
-  1. 開発正本の PR はベースから PR 先端まで、`main` への push は更新前から更新後までのコミットを Gitleaks で検査
-  2. 全 PHP ファイルの構文検査（`php -l`）
-  3. 配備用 PowerShell スクリプト（`scripts/*.ps1`）の ASCII および BOM 検査
-  4. Docker を起動しない公開スナップショットの抽出可能性検査（`scripts/export-public-snapshot.mjs`）
-  5. 外部資格情報を持たない隔離環境でのリリース安全性検査（開発正本限定で `tests/export-public-snapshot.test.mjs`、`tests/release-sync.test.mjs`、`tests/release-control.test.mjs`、`tests/release-finalize.test.mjs`）
-  6. 開発正本限定の JavaScript 限定型チェック（`npm ci --ignore-scripts --no-audit --no-fund` 後に `npm run typecheck`）
+  1. PR はベースから PR 先端まで、`main` への push は更新前から更新後までのコミットを Gitleaks で検査
+  2. JavaScript 限定型チェック（`npm ci --ignore-scripts --no-audit --no-fund` 後に `npm run typecheck`）
+  3. 全 PHP ファイルの構文検査（`php -l`）
+  4. 配備用 PowerShell スクリプト（`scripts/*.ps1`）の ASCII および BOM 検査
 - **Docker CI（`.github/workflows/docker-poc.yml` / `full`）**:
-  手動起動（`workflow_dispatch`）またはリリース公開ワークフローからの呼び出し（`workflow_call`）で、Compose 構文、イメージビルド、PHP 拡張・SQLite 版照合、Linux ping、配備初期化診断、bootstrap 秘密、操作ロック、HTTP・認証付き API、SQLite／セッション永続化、停止型完全バックアップ・復元、`scripts/docker-update.sh`・`scripts/docker-restore.sh`、公開スナップショットからの Docker ビルドと Apache 構文を一括検証します。
+  手動起動（`workflow_dispatch`）または呼び出し（`workflow_call`）で、Compose 構文、イメージビルド、PHP 拡張・SQLite 版照合、Linux ping、配備初期化診断、bootstrap 秘密、操作ロック、HTTP・認証付き API、SQLite／セッション永続化、停止型完全バックアップ・復元、`scripts/docker-update.sh`・`scripts/docker-restore.sh` を一括検証します。
   なお、Docker の containerd image store では同一内容の再ビルド後も稼働コンテナが旧イメージを参照する場合があるため、`docker-update.sh` は成功時に自身が生成した退避タグだけを解除します。
 
 ### GitHub Actions の固定参照と更新
