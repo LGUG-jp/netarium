@@ -18,7 +18,10 @@ concurrency:
 
 jobs:
   publish-image:
-    if: github.repository == 'LGUG-jp/netarium'
+    if: >-
+      github.repository == 'LGUG-jp/netarium' &&
+      ((github.event_name == 'release' && !github.event.release.prerelease) ||
+       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -31,7 +34,7 @@ jobs:
           EVENT_TAG: ${{ github.event.release.tag_name || inputs.tag }}
         run: |
           if [[ ! "$EVENT_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-            echo "::error::Release tag must match vMAJOR.MINOR.PATCH: $EVENT_TAG"
+            echo "::error::Release tag must match vMAJOR.MINOR.PATCH"
             exit 1
           fi
           version="${EVENT_TAG#v}"
@@ -40,11 +43,51 @@ jobs:
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          ref: ${{ steps.resolve.outputs.tag }}
-          fetch-depth: 1
+          ref: refs/heads/main
+          fetch-depth: 0
           persist-credentials: false
 
+      - name: Pin published release to a main commit
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.resolve.outputs.tag }}
+        shell: bash
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" |
+            jq -e --arg tag "$TAG" '.tag_name == $tag and .draft == false and .prerelease == false and .published_at != null'
+          sha=$(git rev-parse --verify "refs/tags/$TAG^{commit}")
+          if [[ "$GITHUB_EVENT_NAME" == release && "$sha" != "$GITHUB_SHA" ]]; then
+            echo "::error::Release tag no longer matches the event commit"
+            exit 1
+          fi
+          git merge-base --is-ancestor "$sha" refs/remotes/origin/main
+          git checkout --detach "$sha"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - name: Refuse to rebuild an existing version
+        id: image
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.resolve.outputs.version }}
+        shell: bash
+        run: |
+          gh api --paginate --slurp 'orgs/LGUG-jp/packages/container/netarium/versions?per_page=100' |
+            jq -er --arg version "$VERSION" '
+              if type != "array" or length == 0 or any(.[]; type != "array")
+                 or any(.[][]; (.metadata.container.tags | type) != "array")
+                 or any(.[][].metadata.container.tags[]; type != "string")
+              then error("Invalid GHCR version listing")
+              elif any(.[][]; .metadata.container.tags | index($version) != null)
+              then "publish=false" else "publish=true" end
+            ' >> "$GITHUB_OUTPUT"
+
+      - name: Keep published image unchanged
+        if: steps.image.outputs.publish == 'false'
+        run: echo "Version already published; skipping build and push." >> "$GITHUB_STEP_SUMMARY"
+
       - name: Verify version.php matches release tag
+        if: steps.image.outputs.publish == 'true'
         env:
           EXPECTED_VERSION: ${{ steps.resolve.outputs.version }}
         run: |
@@ -60,6 +103,7 @@ jobs:
           '
 
       - name: Build and smoke-test Docker image
+        if: steps.image.outputs.publish == 'true'
         env:
           VERSION_TAG: ${{ steps.resolve.outputs.version }}
         run: |
@@ -100,6 +144,7 @@ jobs:
           docker run --rm --platform linux/amd64 "${TARGET_IMAGE}" apache2ctl -t
 
       - name: Log in to GitHub Container Registry
+        if: steps.image.outputs.publish == 'true'
         uses: docker/login-action@9780b0c442fbb1117ed29e0efdff1e18412f7567 # v3.3.0
         with:
           registry: ghcr.io
@@ -107,10 +152,16 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Push fixed version image to GHCR
+        if: steps.image.outputs.publish == 'true'
+        shell: bash
         env:
           VERSION_TAG: ${{ steps.resolve.outputs.version }}
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
         run: |
           IMAGE_NAME="ghcr.io/lgug-jp/netarium"
           TARGET_IMAGE="${IMAGE_NAME}:${VERSION_TAG}"
           echo "Publishing ${TARGET_IMAGE} to GHCR..."
-          docker push "${TARGET_IMAGE}"
+          docker push "${TARGET_IMAGE}" | tee "$RUNNER_TEMP/push.log"
+          digest=$(sed -nE 's/^.*digest: (sha256:[0-9a-f]{64}) .*$/\1/p' "$RUNNER_TEMP/push.log")
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          printf 'Source: `%s`\n\nImage: `%s@%s`\n' "$SOURCE_SHA" "$TARGET_IMAGE" "$digest" >> "$GITHUB_STEP_SUMMARY"

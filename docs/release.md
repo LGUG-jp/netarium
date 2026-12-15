@@ -1,6 +1,6 @@
 # Netarium リリース手順
 
-本手順書は、Netarium の公開候補の生成、検証、同期、および公開判定の運用手順を定めます。
+本手順書は、Netarium のリリース候補の検証、公開判定、配布の手順を定めます。
 日常の開発手順や自動テストの実行方法は [開発ガイド](development.md) を参照してください。
 Windows Server や IIS 環境における実機受入手順は [配備試験ガイド](deployment-testing.md) を参照してください。
 
@@ -17,11 +17,10 @@ Windows Server や IIS 環境における実機受入手順は [配備試験ガ�
 CI 成功だけで実環境の受入やリリース承認を代替しません。
 各検証結果の対象コミット・環境・実行範囲・未確認事項を記録し、従来の公開前ゲートや承認手順は維持します。
 
-### v2.1.0 の固定候補（#510）
+### v2.1.0 の固定候補（旧運用・#510）
 
-準備 PR のマージ後、Private `main` の候補を 40 桁 SHA で固定し、検証の対象と結果を #510 に記録します。
-同じ SHA の Lightweight CI を再利用し、PHP・JavaScript の全件回帰、Docker CI `full`、Private release dry-run（`version=2.1.0`、`private_sha=<候補SHA>`）で不足する確認を補います。
-Docker CI の `Record verified source` と dry-run のマニフェストで候補 SHA を照合します。
+以下の v2.1.0 と v2.0.0 の検証項目は旧開発リポジトリでの受入条件です。
+Issue 番号は旧リポジトリを指します。
 
 v2.0.1 からの更新と一括切戻し、両 ZIP の順方向復元と逆方向拒否を確認します。
 隔離 IIS では統合メニューと個別 CLI の 5 操作、検出・明示指定・プレビュー、更新／復元失敗時の切戻し、通常／完全撤去の削除・保持範囲を確認します。
@@ -36,7 +35,7 @@ v2.0.1 からの更新と一括切戻し、両 ZIP の順方向復元と逆方�
 
 ### v2.0.0 の固定コミット検証（#474）
 
-準備 PR のマージ後、Private `main` の候補を 40 桁の SHA で固定します。候補 SHA、実行環境、コマンドまたは CI の URL、結果、未確認範囲を `#474` に記録します。
+旧運用では、準備 PR のマージ後に候補 SHA を固定し、実行環境、コマンドまたは CI の URL、結果、未確認範囲を `#474` に記録していました。
 同じ候補・同等の条件で確認済みの結果は再利用し、先行結果を使う場合は対象 SHA と差分影響を記録します。失敗・SKIP・未実施は区別し、候補を変更した場合は影響する検証を更新します。
 
 | 対象 | 固定候補で確認すること |
@@ -102,7 +101,8 @@ Web／完全 ZIP の形式番号は `1` のままであり、版番号更新だ�
 
 ## リポジトリ構成とリリース運用手順
 
-Netarium は、公開リポジトリ `LGUG-jp/netarium` を開発・配布双方の正本として単一リポジトリで運用します（v2.1.0 まで使用していた旧 Private 開発リポジトリ `LGUG-jp/netarium-dev` は非公開のままアーカイブ保管しています）。
+開発と配布の正本は公開リポジトリ `LGUG-jp/netarium` です。
+v2.1.0 までの開発履歴は旧リポジトリ `LGUG-jp/netarium-dev` に非公開で保管します。
 
 | 役割 | リポジトリ名 | 公開範囲 | 内容 |
 |---|---|---|---|
@@ -110,10 +110,17 @@ Netarium は、公開リポジトリ `LGUG-jp/netarium` を開発・配布双方
 
 ### 通常リリースの手順
 
-1. **リリース準備 PR のマージ**: `version.php`、`CHANGELOG.md`、リリースノート（`docs/release-notes-vX.Y.Z.md`）、`compose.image.yaml` 等を更新し、Lightweight CI（`checks`）および必要な検証（上記「リリース判定時の検証」・Docker CI `.github/workflows/docker-poc.yml`）の合格を確認して `main` へマージします。
-2. **GitHub Release の公開**: メンテナーが `LGUG-jp/netarium` の Releases 画面（または `gh release create`）から、`vMAJOR.MINOR.PATCH` 形式のタグを指定して正式リリースを公開（`release: published`）します。
-3. **GHCR イメージの自動公開**: リリース公開を契機に `.github/workflows/release-finalize.yml`（Publish release image）が自動起動し、タグと `version.php`（`NETARIUM_VERSION`）の一致確認、Docker イメージのビルド・スモークテスト（PHP/SQLite/Apache バージョン・拡張・`apache2ctl -t`）を経て、固定バージョンタグ `ghcr.io/lgug-jp/netarium:<MAJOR.MINOR.PATCH>` を GHCR へ公開します。
-4. **障害時の再公開**: GHCR 公開のみ失敗した場合は、修正後に `.github/workflows/release-finalize.yml` を `workflow_dispatch` で起動し、対象タグ（例: `v2.1.0`）を指定して再実行できます。
+1. **リリース準備 PR のマージ**: `version.php`、`CHANGELOG.md`、リリースノート（`docs/release-notes-vX.Y.Z.md`）、`compose.image.yaml` 等を更新し、Lightweight CI（`checks`）とマージ前に必要な検証の合格を確認して `main` へマージします。
+2. **候補の確認**: `main` 上の候補を 40 桁の SHA で固定し、Docker CI を手動で実行します。
+   `Record verified source` が候補 SHA と一致し、`full` が成功したことを確認します。
+3. **GitHub Release の公開**: メンテナーは承認済みの候補 SHA に `vMAJOR.MINOR.PATCH` 形式のタグを付け、正式版として公開します。
+   ドラフトとプレリリースは GHCR 公開の対象外です。
+4. **GHCR の確認**: `.github/workflows/release-finalize.yml` はタグのコミットが `main` の履歴にあり、公開イベントの SHA と一致することを確認します。
+   未公開の版だけ `NETARIUM_VERSION` を照合し、イメージのビルドと PHP・SQLite・Apache のスモークテスト後に `ghcr.io/lgug-jp/netarium:MAJOR.MINOR.PATCH` を公開します。
+   Actions の実行概要でソース SHA と digest を確認します。
+5. **障害時の再実行**: GHCR 公開に失敗した場合は、正式版のタグが承認済み SHA を指すことを確認し、`main` から `workflow_dispatch` で対象タグを指定します。
+   既存の版を検出した場合はビルドと公開を省略します。GHCR の照会に失敗した場合は権限や通信状態を確認してください。
+   同じ版のワークフローは直列に実行します。照会から公開までの間に別の経路から同じタグへ push しないでください。
 
 ## 変更影響セキュリティレビュー方針
 
@@ -130,7 +137,7 @@ Netarium は、公開リポジトリ `LGUG-jp/netarium` を開発・配布双方
 |---|---|---|
 | **通常 PR（差分レビュー）** | 日常の機能追加・局所修正 PR | セキュリティ変更影響レビューは行わず、変更パスに対応する `docs/quality-invariants.md` の該当節と直接影響する経路だけを確認。省略条件は同文書に従い、既存 CI は変更しない。 |
 | **高リスク変更（重点レビュー）** | 認証・認可、API 入口、排他・監査、入力・容量、DB 移行、外部コマンド、ファイル・復元、配備・CI・公開同期などの信頼境界や共有契約を変える PR | PR ベースとの共通祖先から PR 先端までを対象に、該当領域と影響が届く経路だけを確認。依存・ランタイム・配布物の証跡は、変更がそこに影響する場合に限って確認。PR 上に根拠と未確認事項を短く残し、新たな必須ゲートは設けない。 |
-| **リリース前（累積差分レビュー）** | 前回の確認済み基準点 SHA からリリース候補 SHA までの累積差分 | 差分が触れた領域と横断影響を確認。依存関係、ランタイム実体、公開スナップショット、必要な実環境受入は、コード差分の有無とは別に要否を判断。有効な既存 CI・検証結果を再利用し、不足分だけを確認。実施範囲は直前リリースからの変更と既存受入条件に従う。 |
+| **リリース前（累積差分レビュー）** | 前回の確認済み基準点 SHA からリリース候補 SHA までの累積差分 | 差分が触れた領域と横断影響を確認。依存関係、ランタイム実体、公開資材、必要な実環境受入は、コード差分の有無とは別に要否を判断。有効な既存 CI・検証結果を再利用し、不足分だけを確認。実施範囲は直前リリースからの変更と既存受入条件に従う。 |
 | **包括レビュー（発動条件）** | (1) 認証・認可・セッション、DB/バックアップ形式、配備・公開同期の抜本刷新、(2) 大規模変更等で基準点からの影響範囲が特定不能、(3) 新たな攻撃手法・重大 CVE・インシデントにより既存前提が崩れた場合、(4) MAJOR 刷新等でリリース責任者が必要と判断した場合 | 全対象を分類（A: 実行コード / B: 設定・運用・CI・公開境界 / C: テスト・文書・CSS 境界 / D: アセット・依存）し、`S01`〜`S08` の領域別確認を行う。全入口の横断照合（`X01`）と独立再検証（`X02`）はこの区分に限る。 |
 
 ### 適用基準と領域分類（S01〜S08）
@@ -162,7 +169,7 @@ Netarium は、公開リポジトリ `LGUG-jp/netarium` を開発・配布双方
   - `F-32`（プレビュートークン追加サーバー秘密鍵見送り）、`F-33`（`PingService` の `exec()` 維持）、`F-35`（`enable_diagnostics=false` 固定診断ルート維持）、`F-40`（`Autoloader::loadClass()` 固定名前空間専用）→ [アーキテクチャ](architecture.md)
   - 指摘 ID は [Issue #481 の確定指摘一覧](https://github.com/LGUG-jp/netarium-dev/issues/481#issuecomment-7190919933) に従います。修正履歴・検証結果も同 Issue で追跡します。
 - **環境別の検証区分と未検証事項・受容リスク（分離管理）**:
-  - **非管理者ローカルで完結する検証**: 静的差分レビュー、PHP/PowerShell 構文・ASCII/BOM 検査、公開スナップショット検査、PHP/JS 単体・回帰テスト、型チェック、`npm audit`。
+  - **非管理者ローカルで完結する検証**: 静的差分レビュー、PHP/PowerShell 構文・ASCII/BOM 検査、公開資材の確認、PHP/JS 単体・回帰テスト、型チェック、`npm audit`。
   - **管理者 Windows PowerShell を要する検証**: `tests/full-backup.test.ps1`（NTFS ACL 所有者設定含む）、`tests/deployment-rollback.test.ps1`（実ファイル NTFS ACL 検証含む）。`e14ba81` で実施済み（ただし IIS 操作はモック）。
   - **実環境・CI を要する未検証事項（`e14ba81` 時点でコードのみから確認不能として分離管理）**:
     1. **実 IIS / Windows Server**: 本番 `config/app.php` 実値（`allow_legacy_bcrypt`、`trusted_https_proxies`、`hsts_max_age`、`storage_capacity`）、実 NTFS ACL・DPAPI 復号、`php.exe` と `php-cgi.exe` 両実体の PHP/SQLite 版、FastCGI 並列負荷耐性、リバースプロキシのヘッダ正規化、実 IIS 配備/更新/復元/切戻し。
