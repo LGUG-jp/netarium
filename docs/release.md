@@ -44,14 +44,12 @@ v2.0.1 からの更新と一括切戻し、両 ZIP の順方向復元と逆方�
 | 版・公開資材 | `version.php`、画面の版表示、変更履歴・リリースノート、`compose.image.yaml` の固定タグが `2.0.0` で一致すること。抽出後の公開文書・画像に内部参照、秘密・実データ、公開できない第三者素材がないこと。 |
 | 回帰・型チェック | `php tests/regression_test.php`、`node --test tests/*.test.mjs`、`npm run typecheck` が成功すること。同じ候補・条件の CI 結果は重複実行しない。 |
 | 更新・ZIP 互換性 | [公開タグ実プログラムの検証手順](../tests/README.md#公開タグ実プログラムのバックアップ互換性smoke)に従い、公開 `v1.5.2`（スキーマ 23）の直接更新、Web／完全 ZIP の直接復元、`v2.0.0` での往復と逆方向・不正資材の拒否を確認する。スキーマ 11 の境界は公開 `v1.2.0` の代表資材で確認する。 |
-| Docker CI | 固定 SHA を指す ref で Docker CI の `full` を実行し、ログの `Record verified source` を候補 SHA と照合する。起動・永続化・更新／復旧・完全バックアップ／復元・公開スナップショットからのビルドを確認する。 |
-| 公開 dry-run | Private `main` から `Private release dry-run` を `version=2.0.0`、`private_sha=<固定40桁SHA>` で起動し、二重抽出・ハッシュ、PHP／PowerShell、辞書、内部参照・相対リンクの既存検査結果を確認する。 |
-| ランタイム | 候補の image ID／digest、PHP CLI／Web SAPI、SQLite（PDO／SQLite3）、Apache／IIS、OS パッケージ、GD・OpenSSL・libzip の実体を採取し、下記基準と `#473` の確認結果に照合する。可変ベースタグやソース SHA の一致だけでイメージの同一性を判断しない。 |
+| Docker CI | 固定 SHA を指す ref で Docker CI の `full` を実行し、ログの `Record verified source` を候補 SHA と照合する。起動・永続化・更新／復旧・完全バックアップ／復元を確認する。 |
+| ランタイム | 候補の image ID／digest、PHP CLI／Web SAPI、SQLite（PDO／SQLite3）、Apache／IIS、OS パッケージ、GD・OpenSSL・libzip の実体を採取し、下記基準に照合する。可変ベースタグやソース SHA の一致だけでイメージの同一性を判断しない。 |
 | 実 IIS | [配備試験ガイド](deployment-testing.md)に従い、隔離 IIS の新規配備、`v1.5.2` からの更新、版表示・health・認証、完全バックアップ／復元、一括切戻しを確認する。 |
 | 実ブラウザ | 管理者と閲覧者で、建物・フロア管理、位置合わせ・2 棟比較、接続・ポート／VLAN・未移行情報、ラック・棚板、操作履歴、品質診断・ダッシュボード、経路・印刷・ヘルプを確認する。保存・再読込・競合、権限制限、CSP／XSS の受入結果も記録する。 |
 
-リリース責任者は、残るリスクと未実施範囲を含めて `#421` で GO／NO-GO を判断します。
-今回は公開対象の `.github/workflows/release-finalize.yml` も更新するため、正式公開前に [workflow 更新権限の手順](#リリースの前提条件と準備作業)に従い、`RELEASE_WORKFLOW_UPDATE=true` と専用 App の権限を確認します。
+リリース責任者は、残るリスクと未実施範囲を含めて GO／NO-GO を判断します。
 
 ### ランタイムの確認基準
 
@@ -67,7 +65,7 @@ v2.0.1 からの更新と一括切戻し、両 ZIP の順方向復元と逆方�
 
 - **GO の条件**：固定 SHA の必要な回帰・CI・更新／復元・権限・公開安全性を確認し、未実施範囲と既知リスクをリリース責任者が明示的に判断する。Config とバックアップの機密範囲、ランタイム更新状況も含める。
 - **NO-GO の条件**：重大不具合、機密情報の露出、権限逸脱、データ欠損、更新／復元不整合、必要な検証の失敗、適用可能な重大脆弱性の未解決がある。原因不明の失敗を成功や SKIP に置き換えない。
-- PR の作成・マージや版番号更新を正式公開の承認としない。最終 GO と公開操作の明示承認後に限り、既存の Private Release Publish → Public PR／CI → 人手の承認・Squash Merge → Public Tag／Release → GHCR の順で進める。
+- PR の作成・マージや版番号更新を正式公開の承認としない。最終 GO と公開操作の明示承認後に限り、リリース準備 PR のマージ → Public リポジトリでの GitHub Release 公開（`release: published`）→ GHCR へのコンテナイメージ自動公開の順で進める。
 
 
 
@@ -82,8 +80,8 @@ Netarium は **Semantic Versioning**（セマンティックバージョニン�
 開発初期は `0.y.z` を使用し、仕様や互換性の変更を変更履歴へ記録してきました。
 正式公開版として `v1.0.0` はすでに公開を完了しています。
 2026 年 10 月 18 日に、Private リポジトリから抽出したスナップショットを基に、Public リポジトリへ独立コミットとして反映し、タグおよび GitHub Releases を発行しました。
-公開済みの版は Public の GitHub Releases で確認します。ソースの版番号を更新しても、正式公開の承認にはなりません。
-以後のリリース（`v1.0.2` 以上）では、Private リポジトリで正式な GitHub Release が公開されたイベント（`release: published`）を唯一の契機として、公開ワークフローが自動起動し Public リポジトリへの配布を進めます。
+公開済みの版は `LGUG-jp/netarium` の GitHub Releases で確認します。ソースの版番号を更新しても、正式公開の承認にはなりません。
+正式リリースは `LGUG-jp/netarium` で GitHub Release が公開されたイベント（`release: published`）を契機として、GHCR へのコンテナイメージ公開ワークフロー（`.github/workflows/release-finalize.yml`）が自動起動します。
 
 ## バックアップ復元の互換性方針
 
@@ -156,9 +154,8 @@ Netarium は、公開リポジトリ `LGUG-jp/netarium` を開発・配布双方
 ### 確認済み基準点と追跡先・残余リスク
 
 - **確認済み基準点（最新）**:
-  - **再検証済み基準点 SHA**: `e14ba81f4df8e6fdf17be6f85da614491d7c232f`（`version.php`: `2.0.1`）
-    - **基点包括レビュー**: `368726a96a2d5225da72762e34ac7f6d99afd539`（Issue #481。全 623 ファイルを分類 A/B/C/D へ漏れなく割当、Critical/High 0 件、確定指摘 `F-01`〜`F-42` 計 42 件）。
-    - **反映済み後続修正**: PR #490（#487）、#491（#488）、#492（#489）、#494（#493）、#496（#495）。全 42 件のうち 37 件を実装・検証し、5 件を設計判断により見送り・根拠文書化。管理者 PowerShell で `tests/full-backup.test.ps1`（18/18）および `tests/deployment-rollback.test.ps1` の完走を確認済み（IIS 操作はテスト内モック）。
+  - **再検証済み基準点 SHA（Public 基準）**: `1f6f019de4566eeed2f03e58fe59c058f0077a89`（タグ `v2.0.1`）
+    - **旧 Private 基準点からの引き継ぎ経緯**: 旧開発リポジトリ（`LGUG-jp/netarium-dev`）における再検証済み基準点 `e14ba81f4df8e6fdf17be6f85da614491d7c232f` は、`v2.0.1` 直後に包括セキュリティレビュー（旧 Issue #481、確定指摘 `F-01`〜`F-42`）の修正 5 件（旧 PR #490〜#496）を反映した時点であり、Public リポジトリには該当中間コミットが存在しません。検証済み範囲を過大評価しない保守的な基準点として、Public 側で直前に位置する `1f6f019de4566eeed2f03e58fe59c058f0077a89`（`v2.0.1`）を設定しています（後続の `v2.1.0`＝`2bccfe4074adec8107bdeab9508c8d2975121560` には上記セキュリティ修正に加え、IIS 統合管理・UI 整備等の変更が含まれるため、次回累積差分レビュー時に確認対象に含めます）。
   - **先行参考**: #473（`8b5d454f` における v2.0.0 変更影響＋ランタイム CVE 確認、PR #476）、#461・#469（全製品コード品質レビュー・層別品質不変条件チェックリスト整備）。
 - **設計判断による見送り（根拠文書化済み 5 件）**:
   - `F-27`（`viewer`→`admin` 昇格時セッション ID 非再生成）→ [ADR 0002](decisions/0002-user-management-and-auth-revocation.md)
