@@ -76,10 +76,10 @@ php tests/docker-backup-runners.test.php
 
 ### Docker CI 検証
 
-Linux コンテナ環境または CI 上で、Docker Compose による起動、ヘルスチェック（`public/healthcheck.php`）、更新・自動ロールバック CLI（`scripts/docker-update.sh`）、全損復旧（空 Volume への `docker-restore.sh`）、および公開スナップショットからの Docker ビルドを検証します。
+Linux コンテナ環境または CI 上で、Docker Compose による起動、ヘルスチェック（`public/healthcheck.php`）、更新・自動ロールバック CLI（`scripts/docker-update.sh`）、全損復旧（空 Volume への `docker-restore.sh`）を検証します。
 
 GitHub Actions の Docker CI ワークフロー（`.github/workflows/docker-poc.yml`）は、通常の Pull Request では自動起動しません。
-手動起動（`workflow_dispatch`）またはリリース公開ワークフロー（`release-publish.yml`）からの呼び出し（`workflow_call`）により、常に全手順（`full`）を一括検証します。
+手動起動（`workflow_dispatch`）または `workflow_call` により、常に全手順（`full`）を一括検証します。
 
 ### JavaScript 単体・結合テスト
 ```powershell

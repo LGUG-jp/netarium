@@ -98,14 +98,13 @@ CI で同じ検証を行う場合は、早期の原因切り分けや環境差�
 
 | 検証 | ローカル | 現行の CI |
 | --- | --- | --- |
-| 秘密情報の検出 | リリース前に `gitleaks dir --redact=100 .` で未追跡ファイルを含む作業ツリーを確認 | 同 `checks` ジョブが開発正本の PR・`main` への push に含まれるコミットを検査 |
+| 秘密情報の検出 | リリース前に `gitleaks dir --redact=100 .` で未追跡ファイルを含む作業ツリーを確認 | 同 `checks` ジョブが PR・`main` への push に含まれるコミットを検査 |
 | PHP 構文 | 変更した PHP ファイルを確認。PHP 未変更なら原則不要 | [Lightweight CI](../.github/workflows/php-syntax-check.yml) の `checks` ジョブが全 PHP ファイルの構文を確認 |
 | PowerShell 構文・文字コード | 変更したスクリプトの構文・ASCII/BOM 条件を確認。未変更なら原則不要 | 同 `checks` ジョブが `scripts/*.ps1` の ASCII および BOM を検査。PowerShell の構文や動作までは保証しない |
-| 公開スナップショット・リリース安全性 | 公開資材や抽出ルール、公開処理の変更時に確認。無関係な機能変更では重複実行不要 | 同 `checks` ジョブが Docker を起動せずに公開スナップショットの抽出可能性を検証し、開発正本でのみ外部資格情報なしで安全境界テスト 4 ファイルを実行 |
 | JavaScript | 通常は対象ファイルを明示したテストと関連する起動・結合確認 | アプリの JavaScript 全件や対象機能のテストを一律に実行する CI はないため、CI 成功だけで代替しない |
-| JavaScript 限定型チェック | 開発正本で `npm ci --ignore-scripts --no-audit --no-fund` 後に `npm run typecheck`。独立 2 モジュールの本体と、保存境界を含む型契約検証。`resource-save.js` 本体全体は未検査 | 同 `checks` ジョブが開発正本限定で依存導入と型チェックを実行。公開側ではスキップ |
+| JavaScript 限定型チェック | `npm ci --ignore-scripts --no-audit --no-fund` 後に `npm run typecheck`。独立 2 モジュールの本体と、保存境界を含む型契約検証。`resource-save.js` 本体全体は未検査 | 同 `checks` ジョブが依存導入と型チェックを実行 |
 | PHP API 回帰 | 通常は対象経路、コア改修・リリース判定は必要な全件回帰 | 軽量 CI や Docker CI を PHP API 全件回帰の代わりにしない |
-| Docker 統合 | Docker・配備・実行環境依存の変更時に必要な経路を確認。通常の画面変更ではローカル再現不要 | [Docker CI](../.github/workflows/docker-poc.yml) が手動起動またはリリース公開ワークフロー（`release-publish.yml`）からの呼び出しで全段（`full`）を検証。PR では自動起動しない |
+| Docker 統合 | Docker・配備・実行環境依存の変更時に必要な経路を確認。通常の画面変更ではローカル再現不要 | [Docker CI](../.github/workflows/docker-poc.yml) が手動起動（`workflow_dispatch`）または `workflow_call` で全段（`full`）を検証。PR では自動起動しない |
 
 起動条件と実行範囲の正本は workflow 定義です。
 Lightweight CI（`.github/workflows/php-syntax-check.yml`）は `main` への push とすべての Pull Request で実行されます。
