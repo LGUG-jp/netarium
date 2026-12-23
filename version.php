@@ -2,4 +2,4 @@
 
 declare(strict_types=1);
 
-const NETARIUM_VERSION = '2.1.0';
+const NETARIUM_VERSION = '2.1.1';

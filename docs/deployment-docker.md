@@ -48,7 +48,7 @@ docker compose run --rm --no-deps web php scripts/check-install.php \
 ### 方式B: GHCR事前ビルド済みイメージ（推奨本番配備）
 
 ビルド環境を必要とせず、固定バージョンタグの公式イメージを利用します。`compose.image.yaml` を使用します。
-公式イメージは GitHub Container Registry（GHCR）より `linux/amd64` 向けに配布されます。現行 `compose.image.yaml` の固定タグは `ghcr.io/lgug-jp/netarium:2.1.0` です。
+公式イメージは GitHub Container Registry（GHCR）より `linux/amd64` 向けに配布されます。現行 `compose.image.yaml` の固定タグは `ghcr.io/lgug-jp/netarium:2.1.1` です。
 
 取得前に GitHub Releases と GitHub Packages で配布イメージの公開状況を確認してください。公開前は `compose.image.yaml` から取得せず、方式 A（`compose.yaml`）で候補をローカルビルドして検証します。
 
@@ -183,6 +183,7 @@ IIS環境の更新スクリプト（`scripts/update.ps1`）がIIS SiteやApplica
 
 ~~~sh
 # 方式A: ソースビルド環境での更新（最新コードを取得後に実行）
+docker pull php:8.5-apache
 bash scripts/docker-update.sh
 
 # 方式B: 事前ビルド済みイメージ（compose.image.yaml）環境での更新
@@ -196,7 +197,7 @@ bash scripts/docker-update.sh -f compose.image.yaml
 #### 事前ビルド済みイメージ（GHCR固定タグ）利用時の更新手順
 GHCR固定タグ（例: `ghcr.io/lgug-jp/netarium:1.3.0`）で運用している環境を新しい版へ更新する際は、以下の流れで実施します。
 1. **イメージ参照の切り替え**: 稼働中の `compose.image.yaml` 内の `image:` を、公開済みの新しい正式固定版タグ（例: `ghcr.io/lgug-jp/netarium:<新バージョン>`）へ書き換えます。架空のタグや digest（`@sha256:...` 等）ではなく、公式リリースで提供される固定タグを指定してください。公開前の候補版を検証する場合は、未公開タグを取得せず、方式 A（`compose.yaml`）のローカルビルドを使用します。
-2. **更新スクリプトの実行**: `bash scripts/docker-update.sh -f compose.image.yaml` を実行します。
+2. **管理スクリプトの更新と実行**: 更新先の正式リリースに含まれる `scripts/` 一式を、現在の管理用ディレクトリへ反映してから `bash scripts/docker-update.sh -f compose.image.yaml` を実行します。Compose のプロジェクト名、環境設定、既存ボリュームは維持してください。特に v2.0.1 の管理スクリプトは、更新先の初期化処理を読み込めないため、そのまま使わないでください。
 3. **事前バックアップと自動保護**: スクリプトが稼働中の現行バージョン（更新前）コンテナで自動的に事前バックアップ（`backups/pre-update-YYYYMMDD-HHMMSS-<token>.zip`）を生成し、新イメージの取得（pull）・DBマイグレーション検査・新コンテナ起動・ヘルスチェックを順次実施します。
 4. **失敗時の復旧**: 途中で検査や起動が失敗した場合は、自動的に更新前の旧イメージタグを復元した上で事前バックアップからデータを復元し、安全に元のバージョンで再開（自動ロールバック）します。自動切戻しにも失敗した場合は停止を維持（終了コード 2）し、事前バックアップZIPと保全タグ（`netarium-rollback:<ランダム値>`）から手動復旧が可能です。
 
