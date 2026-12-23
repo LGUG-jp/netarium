@@ -32,7 +32,7 @@ Public `v1.2.0` タグは次のように取得できます。
 git fetch https://github.com/LGUG-jp/netarium.git refs/tags/v1.2.0:refs/backup-compat/public-v1.2.0
 ```
 
-（取得 ref の peeled SHA は `6802576c3e54ffc82aae6f2b88a0c81ba72e120e` です）
+（取得 ref の peeled SHA は `07eb1fa3126a52e335245698e92b7b36634d5dca` です）
 
 <a id="ログインの直接fastcgi並行回帰204"></a>
 
@@ -202,8 +202,8 @@ $smokeRoot = Join-Path $env:TEMP ('netarium-backup-smoke-' + [guid]::NewGuid().T
 New-Item -ItemType Directory -Path $smokeRoot | Out-Null
 try {
     foreach ($item in @(
-        @{ Version = '1.2.0'; Dir = 'v120'; Sha = '6802576c3e54ffc82aae6f2b88a0c81ba72e120e' }
-        @{ Version = '1.5.2'; Dir = 'v152'; Sha = 'c7638baa9abf384d628579790ffdca1c969db361' }
+        @{ Version = '1.2.0'; Dir = 'v120'; Sha = '07eb1fa3126a52e335245698e92b7b36634d5dca' }
+        @{ Version = '1.5.2'; Dir = 'v152'; Sha = 'bbde856cc4ae74c6d70db27c8d073402b52d48ad' }
     )) {
         $ref = "refs/backup-compat/public-v$($item.Version)"
         git fetch --no-tags https://github.com/LGUG-jp/netarium.git "refs/tags/v$($item.Version):$ref"

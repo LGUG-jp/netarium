@@ -1140,7 +1140,7 @@ test('詳細パネルは明示適用まで確定値と保存対象を変更し�
         assert.equal(elements.get('link-panel').hidden, true);
         assert.equal(appState.editingLinkGroupKey, null);
     });
-    await t.test('applyPanelValuesは他画面更新の未編集DOMを上書きせずsyncPanelIfOpenは未変更DOMを同期する', () => {
+    await t.test('applyPanelValuesは他画面更新の未編集DOMを上書きせずsyncPanelIfOpenは未変更DOMを同期する', async () => {
         reset();
         panel.openPanel(appState.devices[0]);
         drafts.getDeviceDraft('panel', 1).memo = '別画面で更新された備考';
@@ -1148,6 +1148,7 @@ test('詳細パネルは明示適用まで確定値と保存対象を変更し�
         assert.equal(panel.applyPanelValues({ showMessage: false }), true);
         assert.equal(appState.devices[0].name, 'パネル入力名');
         assert.equal(appState.devices[0].memo, '別画面で更新された備考');
+        await queue.flushSaveQueue({ silent: true });
 
         reset();
         panel.openPanel(appState.devices[0]);

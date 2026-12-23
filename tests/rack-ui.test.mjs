@@ -784,6 +784,7 @@ test('ラックの両面表示・範囲選択・背面入力・機器詳細・�
         assert.equal(appState.devices.length, initialDeviceCount, '機器台帳は削除されない');
         assert.equal(appState.placements.length, initialPlacementCount, '通常配置は削除されない');
         assert.equal(appState.editingDeviceId, null, '選択解除される');
+        await queue.flushSaveQueue({ silent: true });
     });
     await t.test('検索コンボボックスにフォーカス中の「新しい機器を登録」1回クリック切替', async () => {
         rack.openRackMountDialog({ viewId: 1, startU: 1 });
