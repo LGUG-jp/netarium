@@ -48,7 +48,7 @@ docker compose run --rm --no-deps web php scripts/check-install.php \
 ### 方式B: GHCR事前ビルド済みイメージ（推奨本番配備）
 
 ビルド環境を必要とせず、固定バージョンタグの公式イメージを利用します。`compose.image.yaml` を使用します。
-公式イメージは GitHub Container Registry（GHCR）より `linux/amd64` 向けに配布されます。現行 `compose.image.yaml` の固定タグは `ghcr.io/lgug-jp/netarium:2.1.0` です。
+公式イメージは GitHub Container Registry（GHCR）より `linux/amd64` 向けに配布されます。現行 `compose.image.yaml` の固定タグは `ghcr.io/lgug-jp/netarium:2.1.1` です。
 
 取得前に GitHub Releases と GitHub Packages で配布イメージの公開状況を確認してください。公開前は `compose.image.yaml` から取得せず、方式 A（`compose.yaml`）で候補をローカルビルドして検証します。
 
