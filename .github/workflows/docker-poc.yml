@@ -27,12 +27,12 @@ jobs:
       - name: Validate Compose configuration
         run: docker compose config --quiet
       - name: Build PoC image
-        run: docker compose build
+        run: docker compose build --pull
       - name: Verify PHP extensions, Apache package, and SQLite version
         run: |
           docker compose run --rm --no-deps web php -r '
-          if (version_compare(PHP_VERSION, "8.5.13", "<")) {
-              fwrite(STDERR, "PHP below 8.5.13: " . PHP_VERSION . "\n"); exit(1);
+          if (version_compare(PHP_VERSION, "8.5.14", "<")) {
+              fwrite(STDERR, "PHP below 8.5.14: " . PHP_VERSION . "\n"); exit(1);
           }
           foreach (["pdo_sqlite", "sqlite3", "fileinfo", "zip", "gd", "exif", "mbstring", "intl"] as $extension) {
               if (!extension_loaded($extension)) { fwrite(STDERR, "Missing: $extension\n"); exit(1); }
