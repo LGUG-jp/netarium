@@ -110,11 +110,11 @@ jobs:
           IMAGE_NAME="ghcr.io/lgug-jp/netarium"
           TARGET_IMAGE="${IMAGE_NAME}:${VERSION_TAG}"
           echo "Building ${TARGET_IMAGE} (linux/amd64)..."
-          docker build --platform linux/amd64 -t "${TARGET_IMAGE}" .
+          docker build --pull --platform linux/amd64 -t "${TARGET_IMAGE}" .
           echo "Running image verification..."
           docker run --rm --platform linux/amd64 "${TARGET_IMAGE}" php -r '
-          if (version_compare(PHP_VERSION, "8.5.13", "<")) {
-              fwrite(STDERR, "PHP version below 8.5.13: " . PHP_VERSION . "\n"); exit(1);
+          if (version_compare(PHP_VERSION, "8.5.14", "<")) {
+              fwrite(STDERR, "PHP version below 8.5.14: " . PHP_VERSION . "\n"); exit(1);
           }
           foreach (["pdo_sqlite", "sqlite3", "fileinfo", "zip", "gd", "exif", "mbstring", "intl"] as $ext) {
               if (!extension_loaded($ext)) { fwrite(STDERR, "Missing extension: $ext\n"); exit(1); }
