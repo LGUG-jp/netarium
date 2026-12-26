@@ -5,7 +5,7 @@ Netariumへのご関心、バグ報告、機能提案、プルリクエストを
 
 ## 共通開発標準
 
-Netariumでは、[LGUG-jp共通開発標準 v1.0](https://github.com/LGUG-jp/.github/blob/development-standard-v1.0/DEVELOPMENT_STANDARD.md) を採用しています。
+Netariumでは、[LGUG-jp共通開発標準 v1.1](https://github.com/LGUG-jp/.github/blob/development-standard-v1.1/DEVELOPMENT_STANDARD.md) を採用しています。
 リポジトリ固有の開発ルール・品質基準・必須検証は、[リポジトリ運用ルール](docs/repository-rules.md)、[開発ガイド](docs/development.md)、[品質不変条件](docs/quality-invariants.md) 等を正本とします。日常の開発作業で共通開発標準の全文を参照する必要はありません。
 
 ## Issue・不具合報告・機能提案
